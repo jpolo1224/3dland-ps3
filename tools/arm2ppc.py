@@ -605,7 +605,7 @@ class Fn:
         for k, a in enumerate(I):
             w = W[a]; s.pc = a; c = w >> 28; rec = s.reg.insns[a]
             if a in targets: close(); s.flush(); s.sure.clear(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
-            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook'); s.sure.clear(); a == s.reg.entry and s.answered()
+            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook'); s.sure.clear(); (a == s.reg.entry or a in s.names) and s.answered()   # also where the function before it runs on into it
             if skip and c != cond: close()
             plain_b = b(w, 27, 24) == 10 and c < 14; t = a + 8 + ((w & 0xFFFFFF ^ 0x800000) - 0x800000) * 4 if plain_b else 0
             if plain_b and t == a + 4 and s.inside(t): pass
