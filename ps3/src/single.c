@@ -122,6 +122,7 @@ int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *r
     if (!single) return 1;
     int menu = k && IN(menus, k), over = COUNT(course) >= 2 || touch.course, onmap = COUNT(map) >= 2 || touch.map;
     if (there && b.x0 <= -.97f && b.x1 >= .97f && b.y0 <= -.97f && b.y1 >= .97f) return 0;       // its backdrop
+    if (there && (k == 0x9657fbf8 || k == 0xca1f3915) && b.x0 <= -.94f && b.x1 >= .94f && b.y0 <= -.97f && b.y1 >= .97f) return 0;      // a question's, and its shadow: they would end where the touch screen did
     if (menu && !any) { any = 1; if (over || onmap || COUNT(guide) >= 2) *restart = 1; return 1; }      // a menu over a course or the guide to the buttons: what it lies on goes
     if (!over && !onmap) return 1;
     if (onmap && there && b.x1 < -.8f && !menu) return 0;                                         // "Return to HOME Menu"
