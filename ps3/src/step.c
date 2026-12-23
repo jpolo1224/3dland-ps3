@@ -3,14 +3,15 @@
 #include "g3.h"
 #define NL_NATIVE_CPU_H
 typedef struct { void *user; _Bool (*write_exclusive32)(void *, u32, u32, u32), (*write_exclusive64)(void *, u32, u64, u64); } MemoryCallbacks;
-typedef struct CPU { u32 r[16], n, z, cf, v, q, ge, cpsr_rest, thumb, s[32], fpscr, tls, tls_rw; u32 excl_valid, excl_addr; u64 excl_value; MemoryCallbacks mem; } CPU;
-static _Bool wx32(void *u, u32 a, u32 v, u32 old) { (void)u; if (rd32(a) != old) return 0; wr32(a, v); return 1; }
+typedef struct CPU { u32 r[16], n, z, cf, v, q, ge, cpsr_rest, thumb, s[32], fpscr, tls, tls_rw; u32 excl_valid, excl_addr; u64 excl_value; MemoryCallbacks mem; u32 exit, svc; } CPU;
+enum { EXIT_BRANCH, EXIT_SVC, EXIT_INTERPRET, EXIT_PATCHED };
+static _Bool wx32(void *u, u32 a, u32 v, u32 old) { (void)u; return __sync_bool_compare_and_swap((u32 *)P(a), old, v); }
 static _Bool wx64(void *u, u32 a, u64 v, u64 old) { (void)u; if ((rd32(a) | (u64)rd32(a + 4) << 32) != old) return 0; wr32(a, (u32)v); wr32(a + 4, (u32)(v >> 32)); return 1; }
 static _Bool cas(int n, u32 a, u64 old, u64 v) {
     if (n == 8) return wx64(0, a, v, old);
     if (n == 4) return wx32(0, a, (u32)v, (u32)old);
-    if ((n == 2 ? rd16(a) : rd8(a)) != (u32)old) return 0;
-    if (n == 2) wr16(a, (u32)v); else wr8(a, (u32)v);
+    u32 *p = P(a & ~3u), sh = (a & 3) * 8, m = (n == 2 ? 0xFFFFu : 0xFFu) << sh, was;   // the part of its word
+    do { was = *(volatile u32 *)p; if ((was & m) >> sh != (u32)old) return 0; } while (!__sync_bool_compare_and_swap(p, was, (was & ~m) | (u32)v << sh));
     return 1;
 }
 #define __atomic_compare_exchange_n(p, e, v, ...) cas(sizeof *(p), (u32)(uintptr_t)(p), *(e), v)
