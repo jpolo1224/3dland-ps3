@@ -18,7 +18,7 @@ BIT = [(1, 26), (0, 26), (0, 28), (1, 28), (1, 20), (0, 20), (1, 21), (0, 21), (
 NATIVE_CTX_S, CTX_PC = 96, 60
 HOOKS = {0x289464, 0x1fb0c8, 0x1fb0d0, 0x1fb0f8,   # where ps3/src/kernel.c's k_hook is asked before the instruction runs; at a function's start it may answer for it
     0x274638, 0x158cb8, 0x324338, 0x2cdd84, 0x1c5994, 0x176a98, 0x176aa4, 0x176af0, 0x18fa50, 0x31a1a8, 0x138c38, 0x276868, 0x2911e0,   # mods.c
-    0x132a58, 0x1326fc, 0x130430, 0x1302c4, 0x26df3c, 0x189158, 0x27a5c4, 0x24edd0, 0x277ce4}
+    0x132a58, 0x1326fc, 0x130430, 0x1302c4, 0x26df3c, 0x189158, 0x27a5c4, 0x24edd0, 0x277ce4, 0x2432a0}
 b = lambda w, hi, lo: w >> lo & (1 << hi - lo + 1) - 1
 s16 = lambda v: (v & 0xFFFF ^ 0x8000) - 0x8000
 ror = lambda v, n: (v >> n | v << 32 - n) & 0xFFFFFFFF if n else v

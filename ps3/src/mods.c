@@ -32,7 +32,7 @@ static void keep_life(void) { u32 r = set[S_LIVES] ? record() : 0; if (r) wr16(r
 
 // ---- two players
 enum { REGISTER = 0x276868, COURSE_REGISTERS = 0x12355c, PLAYER_POS = 0x27a5c4, PLAYER = 0x189158, IS_LUIGI = 0x277ce4, NEW = 0x2932a8, CONSTRUCT = 0x2768a4, INIT_INFO = 0x27687c, PLAYER_SIZE = 0x15c, INIT_SPECIAL = 0x60,
-       ACTOR_MOVES = 0x26df3c, MOVES = 0x132a58, CONTROL = 0x1326fc, ATTACK = 0x130430, MESSAGE = 0x1302c4, TAKE_LIFE = 0x138c38, FATAL_HIT = 0x3cd9a8, GET_PAD = 0x24edd0, CONTROLLERS = 0x3e26bc, MAKE_HEAP = 0x2911e0, COURSE_FILES = 0x24f454,
+       ACTOR_MOVES = 0x26df3c, MOVES = 0x132a58, CONTROL = 0x1326fc, ATTACK = 0x130430, MESSAGE = 0x1302c4, TAKE_LIFE = 0x138c38, FATAL_HIT = 0x3cd9a8, GET_PAD = 0x24edd0, CONTROLLERS = 0x3e26bc, MAKE_HEAP = 0x2911e0, COURSE_FILES = 0x24f454, WHICH_POOL = 0x2432a0,
        TRIGGER = 0, RELEASE = 4, HOLD = 0x10c, STICK = 0x118, PAD_BYTES = 0x130, STATUS = 0x98, ON_GROUND = 0, DYING = 4, SETUP = 0x14, TEARDOWN = 0x18, BUBBLE_WAIT = 45 };
 static const struct { u32 at, had; } rooms[] = { { 0x3a916c, 1 }, { 0x3a917c, 8 }, { 0x3a918c, 8 }, { 0x3a919c, 32 }, { 0x3a91ac, 8 }, { 0x3a924c, 16 }, { 0x3a925c, 8 }, { 0x3a926c, 8 }, { 0x3a927c, 32 }, { 0x3a928c, 8 },
     { 0x3a941c, 8 }, { 0x3a943c, 32 }, { 0x3a944c, 16 }, { 0x3a94fc, 8 }, { 0x3a952c, 8 }, { 0x3a953c, 8 }, { 0x3a954c, 32 }, { 0x3a955c, 8 } };     // how many of the player's things the game's lists have room for
@@ -122,6 +122,15 @@ static void registers(Cpu *c, int t) {          // a course's player is made: a 
     S.p[0].actor = first; S.p[1].actor = second; S.p[0].pad = pads[0]; S.p[1].pad = pads[1]; S.between = between; S.share = .5f; S.widen = 1; S.luigi = luigi != 0; S.on = 1;
     run(c, word(word(second) + INIT_SPECIAL), second, info, mine); who[t] = 0; *c = at; u32 s = trans(second); if (s) { float beside[3] = { rdf(s) + 100, rdf(s + 4), rdf(s + 8) }; put_at(1, beside); } k_log("two players: %08x and %08x", first, second);
 }
+// The game's files are kept in pools, and a table says which file goes where. Luigi's own pool is there only while he is the
+// save's brother (Mario's only while he is), and the game takes the slot after its list of pools for one it does not find:
+// nothing, or one that is gone. So the second brother's files go where the course's do, which has room for them (MAKE_HEAP).
+static int same_name(u32 a, u32 b) { for (u32 i = 0; i < 64; i++) { u32 x = rd8(a + i); if (x != rd8(b + i)) return 0; if (!x) return 1; } return 0; }
+static int pool_there(u32 list, u32 name) {
+    u32 at = word(list), most = word(list + 4), first = word(list + 8), n = word(list + 12); if (!at || !most || n > most) return 1;
+    for (u32 i = 0; i < n; i++) { u32 k = first + i; if (k >= most) k -= most; u32 pool = word(at + 4 * k), own = pool ? word(pool + 4) : 0; if (own && same_name(own, name)) return 1; }
+    return 0;
+}
 void mods_map(void) { S.on = 0; }
 void mods_start(void) { can = 1; for (u32 i = 0; i < sizeof rooms / sizeof *rooms; i++) if (rd32(rooms[i].at) != rooms[i].had) can = 0; if (can) for (u32 i = 0; i < sizeof rooms / sizeof *rooms; i++) wr32(rooms[i].at, 2 * rooms[i].had); else k_log("no room for two players: another version of the game"); }
 
@@ -145,6 +154,7 @@ int mods_hook(Cpu *c, int t, u32 pc) {
     case PLAYER: if (!S.on) return 0; c->r[0] = meant(t); return 1;
     case PLAYER_POS: if (S.on && S.frames && !who[t] && !moving[t] && !asking[t] && camera_asks(c->r[14])) { c->r[0] = S.between; return 1; } return 0;
     case GET_PAD: if (S.on && who[t]) { c->r[0] = S.p[1].pad; return 1; } return 0;
+    case WHICH_POOL: if (c->r[0] && !pool_there(c->r[4], c->r[0])) { static int told; if (!told++) k_log("the second player's files go with the course's"); c->r[0] = 0; } return 0;
     case IS_LUIGI: if (!who[t]) return 0; who[t] = 0; { u32 l = run(c, IS_LUIGI, 0, 0, 0); who[t] = 1; c->r[0] = !(l & 0xff); } return 1;
     }
     return 0;
