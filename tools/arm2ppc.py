@@ -44,7 +44,7 @@ class Fn:
     def clean(s, r):
         if r in s.dirty: s.e(f'clrldi {A(r)},{A(r)},32'); s.dirty.discard(r)
         return A(r)
-    def wr(s, r, dirty): (s.dirty.add if dirty else s.dirty.discard)(r)
+    def wr(s, r, dirty): (s.dirty.add if dirty else s.dirty.discard)(r); s.sure.discard(r)
     def flush(s):
         for r in sorted(s.dirty): s.e(f'clrldi {A(r)},{A(r)},32')
         s.dirty.clear()
@@ -98,12 +98,19 @@ class Fn:
         if rn == 15: a = (s.pc + 8 + off) & 0xFFFFFFFF; s.e(f'lis {t},{(a + 0x8000) >> 16}'); return s16(a), t
         if not -32768 <= off < 32768: raise Todo('far')
         return off, s.clean(rn)
-    def mem(s, op, d, base, disp, x):  # a load or store of a byte (x 3) or halfword (x 2); the base register may be sp: always a multiple of 4
+    # A word or halfword may be at any address on the 3DS; here only an aligned one can be read at once. So the address
+    # is looked at first, unless it is known to be good (the stack pointer, or a register that ldm or vldr went by).
+    def odd(s, d, ea, fix, reg, mask, load, name):
+        l, k = s.lab(), s.lab(); s.e(f'andi. 0,{reg},{mask}'); s.bc(False, 2, l); keep = not s.reg.frame
+        s.slow += [f'{l}:'] + ea + (['mflr 0'] if keep else []) + ([] if load else [f'mr 9,{d}']) + [f'bl arm_odd_{name}'] + (['mtlr 0'] if keep else []) + ([f'mr {d},10'] if load else []) + fix + [f'b {k}']
+        return f'{k}:'
+    def mem(s, op, d, base, disp, x, ok=True):  # a load or store of a byte (x 3) or halfword (x 2); the base register may be sp: always a multiple of 4
         if base == A(13): s.e(f'{op} {d},{disp ^ x}({base})'); return
         t = 10
         if disp: s.e(f'addi {t},{base},{disp}', f'xori {t},{t},{x}')
         else: s.e(f'xori {t},{base},{x}')
-        s.e(f'{op} {d},0({t})')
+        back = None if ok or x == 3 else s.odd(d, [f'xori {t},{t},2'], [f'exts{"h"} {d},{d}'] if op == 'lha' else [], t, 1, op[0] == 'l', 'ld2' if op[0] == 'l' else 'st2')
+        s.e(f'{op} {d},0({t})'); back and s.e(back)
     def access(s, w, kind, load, rt, rt2=None):  # single transfers: kind w b h sb sh d
         rn = b(w, 19, 16); up = w >> 23 & 1; pre = w >> 24 & 1; wb = not pre or w >> 21 & 1
         extra = b(w, 27, 25) == 0; disp = t = None
@@ -124,7 +131,10 @@ class Fn:
             else: at = (0, s.clean(rn))
         else:
             new = None; at = s.off(rn, disp if pre else 0, 11)
-        o, bs = at; stval = None
+        o, bs = at; stval = None; fine = rn in (13, 15) or rn in s.sure
+        if disp is not None: ok = fine and not disp & 3
+        else: ok = fine and not extra and w >> 5 & 3 == 0 and b(w, 11, 7) >= 2 or not pre and fine
+        same = fine and disp is not None and not disp & 3
         if not load: stval = s.rd(rt) if rt != 15 else (s.li(12, s.pc + 8), 12)[1]
         def wback():
             if not wb: return
@@ -134,18 +144,24 @@ class Fn:
         late = load and wb and rt == rn
         if late: d = 12
         if load and kind == 'd' and bs in (A(rt),): s.e(f'mr 11,{bs}'); bs = 11; assert not wb or rn != rt
-        if kind == 'w': s.e(f'{"lwz" if load else "stw"} {d},{o}({bs})')
+        if kind == 'w':
+            back = None
+            if not ok:
+                if o & 3: s.e(f'addi 10,{bs},{o}')
+                back = s.odd(d, [] if o & 3 else [f'addi 10,{bs},{o}'], [], 10 if o & 3 else bs, 3, load, 'ld4' if load else 'st4')
+            s.e(f'{"lwz" if load else "stw"} {d},{o}({bs})'); back and s.e(back)
         elif kind == 'd':
             if wb and rn in (rt, rt2): raise Todo('ldrd over its base')
             for r, k in ((rt, 0), (rt2, 4)): s.e(f'{"lwz" if load else "stw"} {A(r)},{o + k}({bs})')
         else:
             op, x = {'b': ('lbz' if load else 'stb', 3), 'sb': ('lbz', 3), 'h': ('lhz' if load else 'sth', 2), 'sh': ('lha', 2)}[kind]
-            s.mem(op, d, bs, o, x)
+            s.mem(op, d, bs, o, x, ok or disp is not None and fine and not disp & 1)
             if kind == 'sb': s.e(f'extsb {d},{d}')
             if kind in ('sb', 'sh'): s.e(f'clrldi {d},{d},32')
         if load and rt != 15: s.wr(rt, False)
         if load and rt2 is not None: s.wr(rt2, False)
         wback()
+        if wb and same and rn != 13: s.sure.add(rn)
         if late: s.e(f'mr {A(rt)},12'); s.wr(rt, False)   # the loaded value wins
     def block(s, w):
         p, u, usr, wb, load, rn, L = w >> 24 & 1, w >> 23 & 1, w >> 22 & 1, w >> 21 & 1, w >> 20 & 1, b(w, 19, 16), [i for i in range(16) if w >> i & 1]
@@ -159,6 +175,7 @@ class Fn:
         if wb and not (load and rn in L): s.e(f'addi {A(rn)},{A(rn)},{n if u else -n}'); s.wr(rn, rn != 13)
         elif wb: s.e(f'addi {A(rn)},11,{n if u else -n}'); s.wr(rn, True)
         if not load and wb and rn in L and rn != L[0]: raise Todo('stored base')
+        if not (load and rn in L): s.sure.add(rn)
     # ---- floating point
     def fr(s, i, t):  # single register i, in t if it lives in memory
         if i < 22: return i
@@ -255,6 +272,7 @@ class Fn:
             elif load: s.e(f'lwz 0,{o + 4 * k}({bs})', f'stw 0,{NATIVE_CTX_S + 4 * i}(29)')
             else: s.e(f'lwz 0,{NATIVE_CTX_S + 4 * i}(29)', f'stw 0,{o + 4 * k}({bs})')
         if wb: s.e(f'addi {A(rn)},{A(rn)},{4 * imm if u else -4 * imm}'); s.wr(rn, rn != 13)
+        s.sure.add(rn)
     # ---- leaving
     def leave(s): s.reg.frame and s.e('ld 0,128(1)', 'addi 1,1,112', 'mtlr 0')
     def jump(s, t, call=False):   # to the code at a constant address outside
@@ -568,22 +586,22 @@ class Fn:
         targets |= {t for a in I for t in s.an.cases.get(a, ())}
         calls = any(a in HOOKS or R.insns[a]['kind'] in ('call', 'icall', 'svc') or W[a] >> 24 & 15 == 11 or s.byhand(a) for a in I)
         for attempt in range(2):
-            R.frame = calls or attempt; s.o = []; s.dirty = set(); s.tab = []; s.fall.clear()
+            R.frame = calls or attempt; s.o = []; s.slow = []; s.sure = set(); s.dirty = set(); s.tab = []; s.fall.clear()
             if s.body(I, W, out, targets) or R.frame: break
         name = s.names[R.entry]; head = [f'.globl {name}', f'.long {R.entry}', f'{name}:'] + (['mflr 0', 'std 0,16(1)', 'stdu 1,-112(1)'] if R.frame else [])
         if I[0] != R.entry: head.append(f'b .L{R.entry:x}_{R.entry:x}')
         tail = []
         s.cases = [f'.L{R.entry:x}_{x:x}' for x in sorted({x for l, t in s.tab for x in t if x is not None})]
         for l, t in s.tab: tail += [f'{l}:'] + [f'.long {f".L{R.entry:x}_{x:x}" if x is not None else "arm_bad_case"}' for x in t]
-        return head + s.o + tail
+        return head + s.o + s.slow + tail
     def body(s, I, W, out, targets):
         skip = None; cond = 14; ok = True
         def close():
             nonlocal skip
-            if skip: s.flush(); s.e(f'{skip}:'); skip = None
+            if skip: s.flush(); s.e(f'{skip}:'); skip = None; s.sure.clear()
         for k, a in enumerate(I):
             w = W[a]; s.pc = a; c = w >> 28; rec = s.reg.insns[a]
-            if a in targets: close(); s.flush(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
+            if a in targets: close(); s.flush(); s.sure.clear(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
             if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook')
             if skip and c != cond: close()
             plain_b = b(w, 27, 24) == 10 and c < 14; t = a + 8 + ((w & 0xFFFFFF ^ 0x800000) - 0x800000) * 4 if plain_b else 0
@@ -592,9 +610,10 @@ class Fn:
                 s.flush(); y, bit = BIT[c]; s.bc(y, bit, f'.L{s.reg.entry:x}_{t:x}')
             else:
                 if c < 14 and not skip: s.flush(); skip = s.lab(); cond = c; y, bit = BIT[c]; s.bc(not y, bit, skip)
-                n = len(s.o); dd = set(s.dirty)
+                n = len(s.o); m = len(s.slow); dd = set(s.dirty)
                 try: s.one(w, rec, out[a])
-                except Todo as x: del s.o[n:]; s.dirty = dd; s.fall[str(x)] += 1; ok = False; s.step()
+                except Todo as x: del s.o[n:], s.slow[m:]; s.dirty = dd; s.fall[str(x)] += 1; ok = False; s.step()
+                if any(x.startswith('bl ') for x in s.o[n:]): s.sure.clear()
                 if skip and (s.effect(w & 0x0FFFFFFF | 0xE0000000)[1] or a + 4 in targets): close()
             nxt = I[k + 1] if k + 1 < len(I) else None
             if not rec['ends'] and nxt != a + 4 or rec['ends'] and c < 14 and nxt != a + 4:

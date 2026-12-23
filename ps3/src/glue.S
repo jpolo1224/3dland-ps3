@@ -139,3 +139,46 @@ FUNC guest_enter
     ld 0, 16(1)
     mtlr 0
     blr
+
+// Loads and stores at addresses that are not a multiple of their size (r10 the address, r9 what to store; a load comes
+// back in r10). Only r7-r10 are used here: the translated code calls this in the middle of anything.
+.globl arm_odd_ld4
+arm_odd_ld4:
+    rlwinm 9,10,3,27,28
+    rlwinm 8,10,0,0,29
+    lwz 10,0(8)
+    lwz 8,4(8)
+    subfic 7,9,32
+    srw 10,10,9
+    slw 8,8,7
+    or 10,10,8
+    blr
+.globl arm_odd_ld2
+arm_odd_ld2:
+    xori 8,10,3
+    lbz 9,0(8)
+    addi 10,10,1
+    xori 8,10,3
+    lbz 10,0(8)
+    slwi 10,10,8
+    or 10,10,9
+    blr
+.globl arm_odd_st4
+arm_odd_st4:
+    xori 8,10,3
+    stb 9,0(8)
+    addi 10,10,1
+    srwi 9,9,8
+    xori 8,10,3
+    stb 9,0(8)
+    addi 10,10,1
+    srwi 9,9,8
+.globl arm_odd_st2
+arm_odd_st2:
+    xori 8,10,3
+    stb 9,0(8)
+    addi 10,10,1
+    srwi 9,9,8
+    xori 8,10,3
+    stb 9,0(8)
+    blr
