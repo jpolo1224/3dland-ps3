@@ -38,9 +38,13 @@ static const struct { u32 at, had; } rooms[] = { { 0x3a916c, 1 }, { 0x3a917c, 8 
     { 0x3a941c, 8 }, { 0x3a943c, 32 }, { 0x3a944c, 16 }, { 0x3a94fc, 8 }, { 0x3a952c, 8 }, { 0x3a953c, 8 }, { 0x3a954c, 32 }, { 0x3a955c, 8 } };     // how many of the player's things the game's lists have room for
 static struct { int on; struct { u32 actor, pad, held, normal, dying, since, back; volatile u32 bubble; } p[2]; u32 between, frames, apart; float share, widen, last[2][3]; int seen, luigi; u32 buttons; int x, y; } S;
 static int can; static u8 who[MAX_THREADS], moving[MAX_THREADS]; static u32 asking[MAX_THREADS], skip[MAX_THREADS];
-static float coop_wide(void) { return S.on ? clamp(S.widen, 1, 1.5f) : 1; }
-int mods_playing(void) { return S.on; }
-int mods_bubble(int p, const char **name) { if (!S.on || !S.p[p].bubble) return 0; *name = (p ^ S.luigi) ? "Luigi" : "Mario"; return S.frames - S.p[p].since >= BUBBLE_WAIT ? 2 : 1; }
+// The two are there for as long as the game's own word for the player is this course's: it is emptied as a scene ends, and the
+// next one runs, and asks, well before its picture is up. (who: the second is being made, before the first is written there.)
+static int there(void) { return S.on && word(word(0x3e23c4) + 0x5c) == S.p[0].actor; }
+static int on(int t) { return S.on && (who[t] || there()); }
+static float coop_wide(void) { return there() ? clamp(S.widen, 1, 1.5f) : 1; }
+int mods_playing(void) { return there(); }
+int mods_bubble(int p, const char **name) { if (!there() || !S.p[p].bubble) return 0; *name = (p ^ S.luigi) ? "Luigi" : "Mario"; return S.frames - S.p[p].since >= BUBBLE_WAIT ? 2 : 1; }
 static u32 run(Cpu *c, u32 fn, u32 r0, u32 r1, u32 r2) {
     u32 h = host_of(fn); if (!h) { k_log("two players: %08x is no function", fn); return 0; }
     Cpu at = *c; c->r[0] = r0; c->r[1] = r1; c->r[2] = r2; c->r[13] = (at.r[13] - 0x40) & ~7u; c->r[14] = 0xFFFFFFF0u; guest_enter(c, h); u32 r = c->r[0]; *c = at; return r;
@@ -95,7 +99,7 @@ static void frame_starts(Cpu *c, int t) {
     u32 pa = property(0), pb = property(1); float away = 0; if (valid(pa) && valid(pb)) for (int k = 0; k < 12; k += 4) away += (rdf(pa + 0x24 + k) + rdf(pb + 0x24 + k)) * (rdf(a + k) - rdf(b + k)); to_bubble(c, t, away >= 0 ? 1 : 0, 0); S.apart = 0;
 }
 static int movement(Cpu *c, int t) {
-    if (!S.on || who[t] || moving[t]) return 0; u32 self = c->r[0]; int p = self == S.p[1].actor ? 1 : self == S.p[0].actor ? 0 : -1; if (p < 0) return 0; if (p) second_pad(); else frame_starts(c, t);
+    if (!on(t) || who[t] || moving[t]) return 0; u32 self = c->r[0]; int p = self == S.p[1].actor ? 1 : self == S.p[0].actor ? 0 : -1; if (p < 0) return 0; if (p) second_pad(); else frame_starts(c, t);
     if (S.p[p].bubble) {
         u32 pad = p ? S.p[p].pad : first_pad(); bubble_frame(p, pad ? rd32(pad + TRIGGER) : 0);
         if (S.p[p].bubble) {                    // held where he is, his buttons do nothing
@@ -110,7 +114,7 @@ static int movement(Cpu *c, int t) {
     if (dying && !S.p[p].dying) { S.p[p].dying = 1; if (in_play(1 - p)) to_bubble(c, t, p, 1); } else if (!dying) S.p[p].dying = 0; return 1;
 }
 static int of_player(Cpu *c, int t, u32 pc) {
-    if (!S.on) return 0; u32 self = c->r[0]; int p = self == S.p[1].actor ? 1 : self == S.p[0].actor ? 0 : -1; if (p < 0) return 0;
+    if (!on(t)) return 0; u32 self = c->r[0]; int p = self == S.p[1].actor ? 1 : self == S.p[0].actor ? 0 : -1; if (p < 0) return 0;
     if (S.p[p].bubble && !(pc == CONTROL && moving[t] && who[t] == p)) { c->r[0] = 0; return 1; } if (p == who[t]) return 0;
     int before = who[t]; who[t] = p; run_this(c, t, pc); who[t] = before; return 1;
 }
@@ -150,10 +154,10 @@ int mods_hook(Cpu *c, int t, u32 pc) {
     case MAKE_HEAP: if (set[S_COOP] && can && c->r[14] == COURSE_FILES) c->r[1] += 2 << 20; return 0;
     case MOVES: return movement(c, t);
     case CONTROL: case ATTACK: case MESSAGE: return of_player(c, t, pc);
-    case ACTOR_MOVES: { u32 self = c->r[0]; if (!S.on || asking[t] || who[t] || moving[t] || self == S.p[0].actor || self == S.p[1].actor) return 0; asking[t] = self; run_this(c, t, pc); asking[t] = 0; return 1; }
-    case PLAYER: if (!S.on) return 0; c->r[0] = meant(t); return 1;
-    case PLAYER_POS: if (S.on && S.frames && !who[t] && !moving[t] && !asking[t] && camera_asks(c->r[14])) { c->r[0] = S.between; return 1; } return 0;
-    case GET_PAD: if (S.on && who[t]) { c->r[0] = S.p[1].pad; return 1; } return 0;
+    case ACTOR_MOVES: { u32 self = c->r[0]; if (!on(t) || asking[t] || who[t] || moving[t] || self == S.p[0].actor || self == S.p[1].actor) return 0; asking[t] = self; run_this(c, t, pc); asking[t] = 0; return 1; }
+    case PLAYER: if (!on(t)) return 0; c->r[0] = meant(t); return 1;
+    case PLAYER_POS: if (on(t) && S.frames && !who[t] && !moving[t] && !asking[t] && camera_asks(c->r[14])) { c->r[0] = S.between; return 1; } return 0;
+    case GET_PAD: if (on(t) && who[t]) { c->r[0] = S.p[1].pad; return 1; } return 0;
     case WHICH_POOL: if (c->r[0] && !pool_there(c->r[4], c->r[0])) { static int told; if (!told++) k_log("the second player's files go with the course's"); c->r[0] = 0; } return 0;
     case IS_LUIGI: if (!who[t]) return 0; who[t] = 0; { u32 l = run(c, IS_LUIGI, 0, 0, 0); who[t] = 1; c->r[0] = !(l & 0xff); } return 1;
     }
