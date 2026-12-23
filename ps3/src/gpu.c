@@ -146,7 +146,8 @@ static void set_target(u32 c, u32 pitch, u32 z, u32 zpitch, u32 w, u32 h) { rsx_
 static void clear(void) {
     u32 mask = 0; if (colour->clear) mask |= 0xF0; if (zeta->clear) mask |= 3; if (!mask) return;
     scissor(0, 0, colour->pw, colour->ph); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_WRITE_ENABLE, 1); state(STENCIL_MASK, 0xff);
-    u32 v = colour->clear_value, z = zeta->clear_value; rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, v >> 8 | v << 24); rsx_reg(NV40TCL_CLEAR_VALUE_DEPTH, z << 8 | z >> 24); rsx_reg(NV40TCL_CLEAR_BUFFERS, mask); colour->clear = zeta->clear = 0;
+    u32 v = colour->clear_value; if (colour->turned && v == 0x0000FFFF) v = 0xFF;      // the blue the sky covers: black until the sky is there
+    u32 z = zeta->clear_value; rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, v >> 8 | v << 24); rsx_reg(NV40TCL_CLEAR_VALUE_DEPTH, z << 8 | z >> 24); rsx_reg(NV40TCL_CLEAR_BUFFERS, mask); colour->clear = zeta->clear = 0;
 }
 static int bind_target(void) {
     u32 dim = R[0x11E], w = dim & 0x7ff, h = (dim >> 12 & 0x3ff) + 1, c = pa_to_va(R[0x11D] << 3), z = pa_to_va(R[0x11C] << 3); if (!w || (!c && !z)) return 0;

@@ -7,7 +7,7 @@
 #include <lv2/cond.h>
 enum { IRQ_PSC0, IRQ_PSC1, IRQ_VBLANK_TOP, IRQ_VBLANK_BOTTOM, IRQ_PPF, IRQ_P3D, IRQ_DMA };
 #define QUEUES 4
-static sys_lwmutex_t G; static sys_lwcond_t work, idle; static int have;
+static sys_lwmutex_t G, I; static sys_lwcond_t work, idle; static int have;
 static KObject *shared, *events[QUEUES]; static int nthreads, busy, asked, show;
 static u32 lcd[0x200 / 4], swaps[2]; u32 g_frames;
 typedef struct { u32 addr, stride, format; } Screen;
@@ -18,22 +18,29 @@ static u32 sh(void) { return shared ? shared->addr : 0; }
 static u32 *head(int q) { return P(sh() + 0x800 + 0x200 * q); }   // byte 0 first, byte 1 count: as the 3DS counts bytes
 
 // The game's threads change these words too, with ldrex/strex: every change here is one exchange of the whole word
+// One of ours at a time puts an interrupt in (I): the screens' tick and the graphics worker once took the same place, the
+// tick's went over the worker's, and the game waited for ever for a list that was done. The tick's leave room for the rest.
 static void interrupt(int id) {
     if (!sh()) return;
+    int tick = id == IRQ_VBLANK_TOP || id == IRQ_VBLANK_BOTTOM;
     for (int t = 0; t < nthreads; t++) {
-        u32 q = sh() + 0x40 * t, *h = P(q), old, nw;
+        u32 q = sh() + 0x40 * t, *h = P(q), old, nw; sysLwMutexLock(&I, 0);
         do {
             old = *(volatile u32 *)h; u32 first = old & 0xff, count = old >> 8 & 0xff;
+            if (tick && count >= 0x18) break;
             if (count >= 0x34) nw = old | 0x10000; else { wr8(q + 0xC + (first + count) % 0x34, id); nw = (old & ~0xff00u) | (count + 1) << 8; }
         } while (!__sync_bool_compare_and_swap(h, old, nw));
+        sysLwMutexUnlock(&I);
         if (events[t]) k_signal(events[t]);
     }
 }
 static void take_screen(int s) {
     for (int t = 0; t < nthreads; t++) {
-        u32 b = sh() + 0x200 + 0x80 * t + (s ? 0x40 : 0); if (!rd8(b + 1)) continue;
-        u32 e = b + 4 + 0x1C * (rd8(b) & 1); if (screens[s].addr != rd32(e + 4)) { show = 1; if (!s) g_frames++; }
-        screens[s] = (Screen){ rd32(e + 4), rd32(e + 12), rd32(e + 16) & 7 }; wr8(b + 1, 0); swaps[s]++;
+        u32 b = sh() + 0x200 + 0x80 * t + (s ? 0x40 : 0), *h = P(b), old, e; Screen n;
+        do { old = *(volatile u32 *)h; if (!(old & 0xff00)) break; e = b + 4 + 0x1C * (old & 1); n = (Screen){ rd32(e + 4), rd32(e + 12), rd32(e + 16) & 7 }; } while (!__sync_bool_compare_and_swap(h, old, old & ~0xff00u));
+        if (!(old & 0xff00)) continue;
+        if (screens[s].addr != n.addr) { show = 1; if (!s) g_frames++; }
+        screens[s] = n; swaps[s]++;
     }
 }
 static int waiting(void) { int n = busy; if (sh()) for (int q = 0; q < nthreads; q++) n += *(volatile u32 *)head(q) >> 8 & 0xff; return n; }
@@ -100,7 +107,7 @@ static void worker(void *p) {
 void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {
     (void)s; u32 id = cmd[0] >> 16;
     if (!have) {
-        sys_lwmutex_attr_t a; memset(&a, 0, sizeof a); a.attr_protocol = SYS_LWMUTEX_ATTR_PROTOCOL; a.attr_recursive = SYS_LWMUTEX_ATTR_RECURSIVE; a.name[0] = 'G'; sysLwMutexCreate(&G, &a);
+        sys_lwmutex_attr_t a; memset(&a, 0, sizeof a); a.attr_protocol = SYS_LWMUTEX_ATTR_PROTOCOL; a.attr_recursive = SYS_LWMUTEX_ATTR_RECURSIVE; a.name[0] = 'G'; sysLwMutexCreate(&G, &a); a.name[0] = 'I'; sysLwMutexCreate(&I, &a);
         sys_lwcond_attr_t c; memset(&c, 0, sizeof c); c.name[0] = 'w'; sysLwCondCreate(&work, &G, &c); c.name[0] = 'i'; sysLwCondCreate(&idle, &G, &c);
         have = 1; k_host_thread(worker, 0, 1001, 0x20000, "graphics");
     }
