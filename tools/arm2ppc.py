@@ -14,7 +14,9 @@ USES = [{Z}, {Z}, {C}, {C}, {N}, {N}, {V}, {V}, {H}, {H}, {S}, {S}, {S}, {S}, se
 # the branch taken when the condition does NOT hold / holds: (bo-true?, cr bit)
 BIT = [(1, 26), (0, 26), (0, 28), (1, 28), (1, 20), (0, 20), (1, 21), (0, 21), (1, 29), (0, 29), (0, 24), (1, 24), (1, 25), (0, 25)]
 NATIVE_CTX_S, CTX_PC = 96, 60
-HOOKS = {0x289464, 0x1fb0c8, 0x1fb0d0, 0x1fb0f8}   # where ps3/src/kernel.c's k_hook is asked before the instruction runs
+HOOKS = {0x289464, 0x1fb0c8, 0x1fb0d0, 0x1fb0f8,   # where ps3/src/kernel.c's k_hook is asked before the instruction runs; at a function's start it may answer for it
+    0x274638, 0x158cb8, 0x324338, 0x2cdd84, 0x1c5994, 0x176a98, 0x176aa4, 0x176af0, 0x18fa50, 0x31a1a8, 0x138c38, 0x276868, 0x2911e0,   # mods.c
+    0x132a58, 0x1326fc, 0x130430, 0x1302c4, 0x26df3c, 0x189158, 0x27a5c4, 0x24edd0, 0x277ce4}
 b = lambda w, hi, lo: w >> lo & (1 << hi - lo + 1) - 1
 s16 = lambda v: (v & 0xFFFF ^ 0x8000) - 0x8000
 ror = lambda v, n: (v >> n | v << 32 - n) & 0xFFFFFFFF if n else v
@@ -274,6 +276,7 @@ class Fn:
         if wb: s.e(f'addi {A(rn)},{A(rn)},{4 * imm if u else -4 * imm}'); s.wr(rn, rn != 13)
         s.sure.add(rn)
     # ---- leaving
+    def answered(s): l = s.lab(); s.e('cmpwi 3,0', f'beq {l}'); s.leave(); s.e('blr', f'{l}:')
     def leave(s): s.reg.frame and s.e('ld 0,128(1)', 'addi 1,1,112', 'mtlr 0')
     def jump(s, t, call=False):   # to the code at a constant address outside
         n = s.names.get(t)
@@ -602,7 +605,7 @@ class Fn:
         for k, a in enumerate(I):
             w = W[a]; s.pc = a; c = w >> 28; rec = s.reg.insns[a]
             if a in targets: close(); s.flush(); s.sure.clear(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
-            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook')
+            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook'); s.sure.clear(); a == s.reg.entry and s.answered()
             if skip and c != cond: close()
             plain_b = b(w, 27, 24) == 10 and c < 14; t = a + 8 + ((w & 0xFFFFFF ^ 0x800000) - 0x800000) * 4 if plain_b else 0
             if plain_b and t == a + 4 and s.inside(t): pass

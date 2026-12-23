@@ -2,6 +2,7 @@
 // After 3DNewLand's native/runtime/kernel.c (GPL-3.0-or-later). Each of the game's threads is a thread of the PS3, and
 // one runs at a time, the one with the highest priority that can, as on the one core the game has on a 3DS.
 #include "g3.h"
+#include "mods.h"
 #include <ppu-lv2.h>
 #include <malloc.h>
 #include <stdarg.h>
@@ -59,8 +60,9 @@ static KThread *best(void) {
     for (int i = 0; i < MAX_THREADS; i++) { KThread *t = &threads[i]; if (t->state == T_READY && (!b || t->prio < b->prio || (t->prio == b->prio && (s32)(t->seq - b->seq) < 0))) b = t; }
     return b;
 }
+volatile int k_paused;
 static void pick(void) {                          // nobody runs: the next one does
-    if (running) return;
+    if (running || k_paused) return;
     KThread *b = best(); if (!b) return;
     b->state = T_RUNNING; b->stop = 0; running = b; sysLwCondSignal(&b->go);
 }
@@ -365,6 +367,7 @@ void k_svc(Cpu *c, u32 pc, u32 num) {
     KThread *t = (KThread *)c; t->svc = num; t->svc_pc = pc;
     svc(t, num, pc);
     t->svc = 0;
+    if (ODD(k_paused)) { lock(); if (k_paused && running == t) { t->state = T_READY; running = 0; turn(t); } unlock(); }     // the options are open
     if (ODD(t->stop)) { lock(); yield_to_better(t); unlock(); }
 }
 
@@ -376,24 +379,25 @@ static void note(Cpu *c, u32 owner, u32 node) {
     int ok = owner >= VA_IMAGE && owner < 0x20000000u && node >= VA_IMAGE && node < 0x20000000u;
     queued[((KThread *)c)->index] = ok ? (Queued){ owner, node, rd32(node + 0x14) } : (Queued){ 0 };
 }
-void k_hook(Cpu *c, u32 pc, u32 x) {              // at the addresses in tools/arm2ppc.py's HOOKS
+int k_hook(Cpu *c, u32 pc, u32 x) {              // at the addresses in tools/arm2ppc.py's HOOKS
     (void)x;
     switch (pc) {
-    case 0x289464: gsp_enqueue_hook(c); return;
+    case 0x289464: gsp_enqueue_hook(c); return 0;
     // A job asked for while it is still in its queue cut the queue off and pointed at itself, and the next walk along it
     // never ended (3DNewLand's nl/screen.cpp found it): with the queue's lock held it is taken out of its place first.
-    case 0x1fb0c8: if (c->r[0] >= VA_IMAGE && c->r[0] < 0x20000000u) note(c, rd32(c->r[0] + 0x68), c->r[1]); return;
-    case 0x1fb0d0: note(c, c->r[0], c->r[1]); return;
+    case 0x1fb0c8: if (c->r[0] >= VA_IMAGE && c->r[0] < 0x20000000u) note(c, rd32(c->r[0] + 0x68), c->r[1]); return 0;
+    case 0x1fb0d0: note(c, c->r[0], c->r[1]); return 0;
     case 0x1fb0f8: {
-        Queued *e = &queued[((KThread *)c)->index], q = *e; if (!q.node || q.owner != c->r[4] || q.node != c->r[5]) return;
+        Queued *e = &queued[((KThread *)c)->index], q = *e; if (!q.node || q.owner != c->r[4] || q.node != c->r[5]) return 0;
         e->node = 0; u32 prev = 0, at = rd32(q.owner + 0x2c);
         for (int i = 0; at && i < 4096; i++) {
-            if (at == q.node) { wr32(prev ? prev + 0x14 : q.owner + 0x2c, q.next); k_log("a job queued twice: mended"); return; }
-            if (at < VA_IMAGE || at >= 0x20000000u) return;
+            if (at == q.node) { wr32(prev ? prev + 0x14 : q.owner + 0x2c, q.next); k_log("a job queued twice: mended"); return 0; }
+            if (at < VA_IMAGE || at >= 0x20000000u) return 0;
             prev = at; at = rd32(at + 0x14);
         }
-        return;
+        return 0;
     }
+    default: return mods_hook(c, ((KThread *)c)->index, pc);
     }
 }
 void k_report(void) {
@@ -415,4 +419,4 @@ void k_init(void) {
     wr32(VA_SHARED + 4, 1);
 }
 // nobody gets the turn (the one who has it stops at its next request)
-void k_freeze(int on) { if (on) lock(); else unlock(); }
+void k_pause(int on) { lock(); k_paused = on; if (!on) pick(); unlock(); }

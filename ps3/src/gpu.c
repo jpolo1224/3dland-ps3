@@ -1,15 +1,20 @@
 // The 3DS's drawing on the RSX: its buffers, textures, state and draws. Programs come from vp.c and fp.c, textures from
-// tex.c. The 3DS's screens stand on their side in its memory; here they are upright, with SCALE pixels to one of its own.
+// tex.c. The 3DS's screens stand on their side in its memory; here they are upright and as large as the television.
 #include "g3.h"
 #include "pica.h"
 #include "rsx.h"
 #include "vp.h"
 #include "fp.h"
 #include "tex.h"
+#include "single.h"
+#include "interp.h"
+#include "settings.h"
+#include "menu.h"
+#include "hd.h"
 #include <malloc.h>
 #include <math.h>
 #include <rsx/nv40.h>
-enum { SCALE = 3 };
+enum { SCALE = 3 };      // of what is neither screen: shadows and the like
 enum { STENCIL_ON = 0x328, STENCIL_MASK = 0x32C, STENCIL_TWO_SIDED = 0x348 };     // nv40.h has these two sides the wrong way round
 static u32 seen[128][5]; static int nseen;
 static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
@@ -18,10 +23,11 @@ static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
     return 0;
 }
 #define R pica.reg
-static u32 lists, draws, dropped, shows, textures, texture_bytes, decodes, slow; static int ready;
+static u32 frame, between, lists, draws, dropped, shows, textures, texture_bytes, decodes, slow; static int ready;
 static inline u32 fbits(float f) { union { float f; u32 u; } x = { f }; return x.u; }
 static u32 hash(const u32 *w, u32 n) { u32 h = 2166136261u; while (n--) h = (h ^ *w++) * 16777619u; return h ^ h >> 15; }
 
+static void fixed_state(void);
 // ---- registers, sent when they change
 static u32 value[2048]; static u8 known[2048];
 static void state(u32 reg, u32 v) { u32 i = reg >> 2; if (known[i] && value[i] == v) return; known[i] = 1; value[i] = v; rsx_reg(reg, v); }
@@ -43,7 +49,7 @@ static void scissor(int x, int y, int w, int h) { state(NV40TCL_SCISSOR_HORIZ, w
 // ---- programs
 typedef struct { u32 (*w)[4]; u32 n, inputs, outputs, at, turn; int bad; } Vp;
 typedef struct { u32 *w; FpPatch *patch; u32 words, patches, regs, vary, offset, turn; int kill, bad; float (*num)[4]; } Fp;
-static u32 vp_used, vp_turn = 1;
+static u32 vp_used, vp_turn = 1, vp_turns = 1;
 static void take_vp(Vp *v, const VpCode *c) { v->bad = c->why != 0; v->n = c->n; v->inputs = c->inputs; v->outputs = c->outputs; v->w = malloc(c->n * 16 + 16); memcpy(v->w, c->w, c->n * 16); }
 static void take_fp(Fp *f, const FpCode *c) {
     f->bad = c->why != 0; f->words = c->n; f->patches = c->patches; f->regs = c->regs; f->vary = c->vary; f->kill = c->kill;
@@ -51,7 +57,7 @@ static void take_fp(Fp *f, const FpCode *c) {
 }
 static void use_vp(Vp *v) {
     if (v->turn != vp_turn) {
-        if (vp_used + v->n > 512) { vp_used = 0; vp_turn++; }
+        if (vp_used + v->n > 512) { vp_used = 0; vp_turn = ++vp_turns; }
         rsx_reg(NV40TCL_VP_UPLOAD_FROM_ID, vp_used);
         for (u32 i = 0; i < v->n; i += 8) { u32 m = v->n - i < 8 ? v->n - i : 8; rsx_cmd(NV40TCL_VP_UPLOAD_INST(0), m * 4); memcpy(rsx_at, v->w[i], m * 16); rsx_at += m * 4; }
         v->at = vp_used; v->turn = vp_turn; vp_used += v->n;
@@ -72,7 +78,7 @@ static void use_fp(Fp *f, const float (*num)[4]) {
 typedef struct { u32 k[20]; VpIn in[16]; } VpKey;
 static struct { VpKey k; u32 h; Vp v; } vps[VPS]; static int nvps, last_vp;
 static struct { FpKey k; u32 h; Fp f; } fps[512]; static int nfps, last_fp;
-static Vp copy_vp; static Fp copy_fp; static FpCode building_fp; static VpCode building_vp;
+static Vp copy_vp; static Fp copy_fp, show_fp, ui_fp; static FpCode building_fp; static VpCode building_vp;
 static Vp *find_vp(const VpIn in[16], u32 want) {
     static u32 version = ~0u, code; if (version != pica.prog_version) { version = pica.prog_version; code = hash(pica.prog, 4096) ^ hash(pica.swz, 128) * 31; }
     VpKey k; memset(&k, 0, sizeof k); k.k[0] = code; k.k[1] = R[0x2BA] & 0xffff; k.k[2] = R[0x2B0] & 0xffff; memcpy(k.k + 3, &R[0x2B1], 16); k.k[7] = R[0x4F] & 7; memcpy(k.k + 8, &R[0x50], 28); k.k[15] = R[0x2BD]; k.k[16] = want; memcpy(k.in, in, sizeof k.in);
@@ -83,7 +89,7 @@ static Vp *find_vp(const VpIn in[16], u32 want) {
     k_log("vertex program %d: entry %x, %d instructions%s%s", i, k.k[1], building_vp.n, building_vp.why ? ", not possible: " : "", building_vp.why ? building_vp.why : ""); return &vps[i].v;
 }
 static Fp *find_fp(void) {
-    FpKey k; fp_key(&k, R); if (nfps && !memcmp(&fps[last_fp].k, &k, sizeof k)) return &fps[last_fp].f;
+    FpKey k; fp_key(&k, R); if (!set[S_FOG] && (k.buffer & 7) == 5) k.buffer &= ~7u; if (nfps && !memcmp(&fps[last_fp].k, &k, sizeof k)) return &fps[last_fp].f;
     u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nfps; i++) if (fps[i].h == h && !memcmp(&fps[i].k, &k, sizeof k)) { last_fp = i; return &fps[i].f; }
     if (nfps == 512) { for (int i = 0; i < nfps; i++) { free(fps[i].f.w); free(fps[i].f.patch); free(fps[i].f.num); } nfps = 0; k_log("too many pixel programs: starting over"); memset(fps, 0, sizeof fps); }
     int i = last_fp = nfps++; fps[i].k = k; fps[i].h = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
@@ -91,18 +97,19 @@ static Fp *find_fp(void) {
 }
 
 // ---- textures
+static void play_plain(void);
 #define TEXS 1024
-typedef struct { u32 va, fmt, w, h, levels, mark, checked, drawn, offset, bytes; void *mem; } Tex;
+typedef struct { u32 va, fmt, w, h, levels, mark, checked, drawn, offset, bytes; void *mem; int hd; } Tex;
 static Tex texs[TEXS]; static int ntexs; static struct { void *p; u32 when; } old[256]; static int nold;
-static void retire(void *p) { if (!p) return; if (nold == 256) { rsx_finish(); for (int i = 0; i < nold; i++) rsx_free(old[i].p); nold = 0; } old[nold].p = p; old[nold++].when = shows; }
-static void free_old(void) { int n = 0; for (int i = 0; i < nold; i++) if (shows - old[i].when > 3) rsx_free(old[i].p); else old[n++] = old[i]; nold = n; }
+static void retire(void *p) { if (!p) return; if (nold == 256) { play_plain(); rsx_finish(); for (int i = 0; i < nold; i++) rsx_free(old[i].p); nold = 0; } old[nold].p = p; old[nold++].when = frame; }
+static void free_old(void) { int n = 0; for (int i = 0; i < nold; i++) if (frame - old[i].when > 3) rsx_free(old[i].p); else old[n++] = old[i]; nold = n; }
 static u32 mark_of(u32 va, u32 bytes) { const u32 *w = P(va & ~3u); u32 n = bytes / 4; if (n <= 2048) return hash(w, n); u32 h = 2166136261u, step = n / 1024 | 1; for (u32 i = 0; i < n; i += step) h = (h ^ w[i]) * 16777619u; return h; }
 static void *room(u32 bytes, u32 *offset) {
     void *p = rsx_alloc(bytes, offset); if (p) return p;
     k_log("graphics memory is full: %u textures, %u MB", textures, texture_bytes >> 20);
     for (int age = 120; !p && age >= 0; age = age > 8 ? age / 4 : age - 4) {
-        rsx_finish(); for (int i = 0; i < nold; i++) rsx_free(old[i].p); nold = 0;
-        for (int i = 0; i < ntexs; i++) if (texs[i].mem && (int)(shows - texs[i].drawn) > age) { rsx_free(texs[i].mem); texs[i].mem = 0; textures--; texture_bytes -= texs[i].bytes; }
+        play_plain(); rsx_finish(); for (int i = 0; i < nold; i++) rsx_free(old[i].p); nold = 0; if (hd_drop()) { p = rsx_alloc(bytes, offset); if (p) break; }
+        for (int i = 0; i < ntexs; i++) if (texs[i].mem && (int)(frame - texs[i].drawn) > age) { rsx_free(texs[i].mem); texs[i].mem = 0; textures--; texture_bytes -= texs[i].bytes; }
         p = rsx_alloc(bytes, offset);
     }
     return p;
@@ -110,15 +117,15 @@ static void *room(u32 bytes, u32 *offset) {
 static Tex *find_tex(u32 va, u32 fmt, u32 w, u32 h, u32 levels) {
     Tex *t = 0, *spare = 0; for (int i = 0; i < ntexs; i++) { Tex *q = &texs[i]; if (q->va == va && q->fmt == fmt && q->w == w && q->h == h && q->levels == levels) { t = q; break; } if (!q->mem && !spare) spare = q; }
     if (!t) { if (ntexs < TEXS) t = &texs[ntexs++]; else if (spare) t = spare; else { t = texs; for (int i = 1; i < ntexs; i++) if (texs[i].drawn < t->drawn) t = &texs[i]; retire(t->mem); textures--; texture_bytes -= t->bytes; } memset(t, 0, sizeof *t); t->va = va; t->fmt = fmt; t->w = w; t->h = h; t->levels = levels; }
-    t->drawn = shows; if (t->mem && t->checked == shows + 1) return t;
+    t->drawn = frame; if (t->mem && t->checked == frame + 1) return t;
     u32 src = 0, texels = 0; for (u32 l = 0; l < levels; l++) { src += (w >> l) * (h >> l) * tex_bits[fmt] / 8; texels += (w >> l) * (h >> l); }
-    t->checked = shows + 1; u32 m = mark_of(va, src); if (t->mem && t->mark == m) return t;
+    t->checked = frame + 1; u32 m = mark_of(va, src); if (t->mem && t->mark == m) return t;
     if (t->mem) { retire(t->mem); textures--; texture_bytes -= t->bytes; }      // the RSX may still read the one before
     t->mark = m; t->bytes = texels * 4; t->mem = room(t->bytes, &t->offset); if (!t->mem) return 0;
     textures++; texture_bytes += t->bytes; decodes++;
     static u32 *buf; static u32 have; if (have < t->bytes) { free(buf); buf = memalign(128, t->bytes); have = buf ? t->bytes : 0; if (!buf) k_fatal("no memory for a texture of %u bytes", t->bytes); }
     u32 *to = buf; for (u32 l = 0; l < levels; l++) { tex_decode(to, va, fmt, w >> l, h >> l); to += (w >> l) * (h >> l); va += (w >> l) * (h >> l) * tex_bits[fmt] / 8; }
-    memcpy(t->mem, buf, t->bytes); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); return t;
+    memcpy(t->mem, buf, t->bytes); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); t->hd = hd_find(t->va, (w * h) * tex_bits[fmt] / 8, w, h, fmt); return t;
 }
 static void set_texture(int u, u32 offset, u32 format, u32 levels, u32 w, u32 h, u32 pitch, u32 wrap, u32 control, u32 filter) {
     state(NV40TCL_TEX_OFFSET(u), offset); state(NV40TCL_TEX_FORMAT(u), levels << 16 | format << 8 | 2 << 4 | 1 << 3 | 1); state(NV40TCL_TEX_WRAP(u), wrap); state(NV40TCL_TEX_ENABLE(u), control);
@@ -127,34 +134,39 @@ static void set_texture(int u, u32 offset, u32 format, u32 levels, u32 w, u32 h,
 enum { ARGB = 0x85, ARGB_ROWS = 0xA5, ON = 1u << 31, CONV = 1 << 13 };
 
 // ---- what the 3DS draws into, and the pictures it takes from there
-typedef struct { u32 addr, w, h; int turned, depth; void *mem; u32 offset, pitch, pw, ph; int clear; u32 clear_value; } Surf;
-static Surf surfs[24], pics[16]; static int nsurfs, npics; static Surf *colour, *zeta; static int target_set;
+typedef struct { u32 addr, w, h; int turned, depth, samples; void *mem; u32 offset, pitch, pw, ph; float fx, fy; int clear; u32 clear_value; Touch touch; int hud, ready; } Surf;   // fx, fy: pixels to one of the 3DS's; ready: a picture between is there
+static Surf surfs[24], pics[16], mids[16], touch_c, touch_z; static int nsurfs, npics; static Surf *colour, *zeta; static int target_set;
 static struct { u32 from, to, value; } fills[8]; static u32 nfills;
-static int make(Surf *s, u32 addr, u32 w, u32 h, int turned, int depth) {
-    memset(s, 0, sizeof *s); s->addr = addr; s->w = w; s->h = h; s->turned = turned; s->depth = depth; s->pw = (turned ? h : w) * SCALE; s->ph = (turned ? w : h) * SCALE; s->pitch = (s->pw * 4 + 63) & ~63u;
-    s->mem = room(s->pitch * ((s->ph + 63) & ~63u), &s->offset); if (!s->mem) k_fatal("no graphics memory for a buffer of %u x %u", s->pw, s->ph); return 1;
+static int make(Surf *s, u32 addr, u32 w, u32 h, int turned, int depth, int samples) {
+    memset(s, 0, sizeof *s); s->addr = addr; s->w = w; s->h = h; s->turned = turned; s->depth = depth; s->samples = samples; float line = rsx_h / 240.f;
+    s->fy = turned ? line : SCALE; s->fx = !turned ? SCALE : h == 400 && single ? rsx_w / 400.f : h == 400 ? rsx_w * .7f / 400 : line; if (turned && h == 400 && !single) s->fy = s->fx;
+    s->pw = (turned ? h : w) * s->fx + .5f; s->ph = (turned ? w : h) * s->fy + .5f; s->pitch = (s->pw * 4 * (samples > 1 ? 2 : 1) + 63) & ~63u;
+    s->mem = room(s->pitch * ((s->ph * (samples > 2 ? 2 : 1) + 63) & ~63u), &s->offset); if (!s->mem) k_fatal("no graphics memory for a buffer of %u x %u", s->pw, s->ph); return 1;
 }
 static Surf *surface(u32 addr, u32 w, u32 h, int depth) {
     for (int i = 0; i < nsurfs; i++) if (surfs[i].addr == addr && surfs[i].w == w && surfs[i].h == h && surfs[i].depth == depth) return &surfs[i];
-    if (nsurfs == 24) { rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); nsurfs = 0; colour = zeta = 0; k_log("too many buffers: starting over"); }
-    Surf *s = &surfs[nsurfs++]; make(s, addr, w, h, w == 240 && (h == 400 || h == 320), depth); s->clear = 1; s->clear_value = depth ? 0xffffff : 0;
+    if (nsurfs == 24) { play_plain(); rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); nsurfs = 0; colour = zeta = 0; k_log("too many buffers: starting over"); }
+    Surf *s = &surfs[nsurfs++]; { int t = w == 240 && (h == 400 || h == 320); make(s, addr, w, h, t, depth, t ? 1 << set[S_AA] : 1); } s->clear = 1; s->clear_value = depth ? 0xffffff : 0;
     for (u32 i = nfills > 8 ? nfills - 8 : 0; i < nfills; i++) if (fills[i & 7].from <= addr && addr < fills[i & 7].to) s->clear_value = fills[i & 7].value;
     k_log("buffer %08x: %u x %u%s", addr, w, h, depth ? ", depth" : ""); return s;
 }
 static Surf *inside(u32 va) { for (int i = nsurfs - 1; i >= 0; i--) if (!surfs[i].depth && va >= surfs[i].addr && va < surfs[i].addr + surfs[i].w * surfs[i].h * 4) return &surfs[i]; return 0; }
-static void set_target(u32 c, u32 pitch, u32 z, u32 zpitch, u32 w, u32 h) { rsx_target(c, pitch, z, zpitch, w, h); rsx_cmd(NV40TCL_VIEWPORT_HORIZ, 2); rsx_word(w << 16); rsx_word(h << 16); }
+static void set_target(u32 c, u32 pitch, u32 z, u32 zpitch, u32 w, u32 h, int samples) { rsx_target(c, pitch, z, zpitch, w, h, samples); rsx_cmd(NV40TCL_VIEWPORT_HORIZ, 2); rsx_word(w << 16); rsx_word(h << 16); }
 static void clear(void) {
     u32 mask = 0; if (colour->clear) mask |= 0xF0; if (zeta->clear) mask |= 3; if (!mask) return;
     scissor(0, 0, colour->pw, colour->ph); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_WRITE_ENABLE, 1); state(STENCIL_MASK, 0xff);
     u32 v = colour->clear_value; if (colour->turned && v == 0x0000FFFF) v = 0xFF;      // the blue the sky covers: black until the sky is there
     u32 z = zeta->clear_value; rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, v >> 8 | v << 24); rsx_reg(NV40TCL_CLEAR_VALUE_DEPTH, z << 8 | z >> 24); rsx_reg(NV40TCL_CLEAR_BUFFERS, mask); colour->clear = zeta->clear = 0;
 }
-static int bind_target(void) {
+enum { OTHER, TOP, TOUCH };
+static int bind_target(int what) {
     u32 dim = R[0x11E], w = dim & 0x7ff, h = (dim >> 12 & 0x3ff) + 1, c = pa_to_va(R[0x11D] << 3), z = pa_to_va(R[0x11C] << 3); if (!w || (!c && !z)) return 0;
     if (!z || z == c) z = 1; if (!c) c = 2;              // one that is not there still gets a place of its own
-    if (!colour || !zeta || colour->addr != c || zeta->addr != z || colour->w != w || colour->h != h || !target_set) {
+    if (what == TOUCH) {
+        if (colour != &touch_c || !target_set) { colour = &touch_c; zeta = &touch_z; rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); set_target(colour->offset, colour->pitch, zeta->offset, zeta->pitch, colour->pw, colour->ph, colour->samples); target_set = 1; }
+    } else if (!colour || !zeta || colour->addr != c || zeta->addr != z || colour->w != w || colour->h != h || !target_set) {
         int n = nsurfs; Surf *a = surface(c, w, h, 0); int ai = a - surfs; zeta = surface(z, w, h, 1); colour = &surfs[ai]; if (nsurfs < n) { colour = surface(c, w, h, 0); zeta = surface(z, w, h, 1); }
-        rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); set_target(colour->offset, colour->pitch, zeta->offset, zeta->pitch, colour->pw, colour->ph); target_set = 1;
+        rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); set_target(colour->offset, colour->pitch, zeta->offset, zeta->pitch, colour->pw, colour->ph, colour->samples); target_set = 1;
     }
     clear(); return 1;
 }
@@ -169,13 +181,14 @@ static void bind_textures(u32 tex) {
         Surf *s = va >= VA_VRAM && va < VA_VRAM_END ? inside(va) : 0;
         if (s && s != colour) {
             if (new_one(8, va, w, h, fmt)) k_log("a buffer as a texture: %08x %u x %u format %u (the buffer %u x %u%s)", va, w, h, fmt, s->w, s->h, s->turned ? ", upright" : "");
-            rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); set_texture(u, s->offset, ARGB_ROWS, 1, s->pw, s->ph, s->pitch, 3 | 3 << 8 | 3 << 16, ON, mag << 24 | mag << 16 | CONV); continue;
+            rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); set_texture(u, s->offset, ARGB_ROWS, 1, s->pw * (s->samples > 1 ? 2 : 1), s->ph * (s->samples > 2 ? 2 : 1), s->pitch, 3 | 3 << 8 | 3 << 16, ON, mag << 24 | mag << 16 | CONV); continue;
         }
         if (!w || !h || !va || fmt > 13 || w & (w - 1) || h & (h - 1) || va < VA_LINEAR || va >= VA_VRAM_END) { state(NV40TCL_TEX_ENABLE(u), 0); if (new_one(9, va, w, h, fmt)) k_log("a texture that is not one: %08x %u x %u format %u", va, w, h, fmt); continue; }
         while (levels > 1 && ((w >> (levels - 1)) < 8 || (h >> (levels - 1)) < 8)) levels--;
         Tex *t = find_tex(va, fmt, w, h, levels); if (!t) { state(NV40TCL_TEX_ENABLE(u), 0); continue; }
         u32 min = lin ? 2 : 1, bias = 0, most = 0, least = 0;
         if (levels > 1) { min = par >> 24 & 1 ? (lin ? 6 : 5) : (lin ? 4 : 3); most = (levels - 1) << 8; least = lod >> 24 & 15; if (least >= levels) least = levels - 1; least <<= 8; bias = (lod & 0x1fff); }
+        HdView hv; if (set[S_HD] && t->hd >= 0 && hd_view(t->hd, &hv)) { set_texture(u, hv.offset, 0x88 /* DXT5 */, hv.levels, hv.w, hv.h, 0, wrap, ON | (hv.levels - 1) << 15, mag << 24 | (hv.levels > 1 ? 6 : 2) << 16 | CONV); continue; }
         set_texture(u, t->offset, ARGB, levels, w, h, 0, wrap, ON | least << 19 | most << 7, mag << 24 | min << 16 | CONV | bias);
     }
 }
@@ -230,18 +243,19 @@ static void send_vertices(u32 first, u32 count, u32 used) {
 }
 
 static const u16 compare[8] = { 0x200, 0x207, 0x202, 0x205, 0x201, 0x203, 0x204, 0x206 };
-static void draw_state(void) {
-    int turned = colour->turned; float vw = pica_f24(R[0x41]) * SCALE, vh = pica_f24(R[0x43]) * SCALE; int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
+static void draw_state(int layer) {
+    int turned = colour->turned; float fx = colour->fx, fy = colour->fy, vw = pica_f24(R[0x41]) * (turned ? fy : fx), vh = pica_f24(R[0x43]) * (turned ? fx : fy); int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
     // depth: z / w goes from 0, near, to -1; with the 3DS's depth in w only its order counts, and its offset moves w a little
     float zs = pica_f24(R[0x4D]), zo = pica_f24(R[0x4E]), ds = zs, dof = zo; if (!(R[0x6D] & 1)) { ds = zs <= 0 ? -1 : 1; dof = zs <= 0 ? 0 : 1; if (zs < 0 && zo) { float k = zo / -zs, m = 1 / (1 + k); ds = -m; dof = 1 - m; } }
     float v[8]; v[3] = v[7] = 0; v[6] = ds * .5f; v[2] = dof - ds * .5f;      // the program hands over z as 2 * z / w + 1
-    if (turned) { v[0] = (float)(((int)colour->h - vy) * SCALE) - vh; v[4] = -vh; v[1] = (float)(((int)colour->w - vx) * SCALE) - vw; v[5] = -vw; }
-    else { v[0] = vx * SCALE + vw; v[4] = vw; v[1] = vy * SCALE + vh; v[5] = vh; }
+    if (turned) { v[0] = ((int)colour->h - vy) * fx - vh; v[4] = -vh; v[1] = ((int)colour->w - vx) * fy - vw; v[5] = -vw; }
+    else { v[0] = vx * fx + vw; v[4] = vw; v[1] = vy * fy + vh; v[5] = vh; }
     viewport(v);
     int x0 = 0, y0 = 0, x1 = colour->w, y1 = colour->h;
     if (R[0x65] & 3) { int a = R[0x66] & 0x3ff, b = R[0x66] >> 16 & 0x3ff, c = (R[0x67] & 0x3ff) + 1, d = (R[0x67] >> 16 & 0x3ff) + 1; if (a > x0) x0 = a; if (b > y0) y0 = b; if (c < x1) x1 = c; if (d < y1) y1 = d; }
     if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
-    if (turned) scissor((colour->h - y1) * SCALE, (colour->w - x1) * SCALE, (y1 - y0) * SCALE, (x1 - x0) * SCALE); else scissor(x0 * SCALE, y0 * SCALE, (x1 - x0) * SCALE, (y1 - y0) * SCALE);
+    float a0 = turned ? colour->h - y1 : x0, a1 = turned ? colour->h - y0 : x1, b0 = turned ? colour->w - x1 : y0, b1 = turned ? colour->w - x0 : y1; int sx = a0 * fx + .5f, sy = b0 * fy + .5f, ex = a1 * fx + .5f, ey = b1 * fy + .5f;
+    scissor(sx, sy, ex - sx, ey - sy);
     u32 cull = R[0x40] & 3; state(NV40TCL_CULL_FACE_ENABLE, cull == 1 || cull == 2); if (cull == 1 || cull == 2) state(NV40TCL_CULL_FACE, (cull == 1) == turned ? 0x405 : 0x404);
     u32 om = R[0x107], on = R[0x114] & 3 || R[0x115] & 3, bl = R[0x101], sf = R[0x105], so = R[0x106];
     int test = on && om & 1, write = on && om >> 12 & 1 && R[0x115] & 2; state(NV40TCL_DEPTH_TEST_ENABLE, test || write); state(NV40TCL_DEPTH_FUNC, test ? compare[om >> 4 & 7] : 0x207); state(NV40TCL_DEPTH_WRITE_ENABLE, write);
@@ -257,29 +271,77 @@ static void draw_state(void) {
         u32 c = R[0x103]; state(NV40TCL_BLEND_FUNC_SRC, fac[bl >> 24 & 15] << 16 | fac[bl >> 16 & 15]); state(NV40TCL_BLEND_FUNC_SRC + 4, fac[bl >> 28 & 15] << 16 | fac[bl >> 20 & 15]);
         state(NV40TCL_BLEND_EQUATION, eq[bl >> 8 & 7] << 16 | eq[bl & 7]); state(NV40TCL_BLEND_COLOR, (c & 0xff00ff00) | (c & 255) << 16 | (c >> 16 & 255));
     }
+    if (layer) {        // what is behind it goes over the game later: alpha keeps how much of the game shows through
+        u32 cf = blend ? fac[bl >> 16 & 15] : 1, ct = blend ? fac[bl >> 20 & 15] : 0; state(NV40TCL_BLEND_ENABLE, 1); state(NV40TCL_BLEND_FUNC_SRC, cf); state(NV40TCL_BLEND_FUNC_SRC + 4, (ct == 0 || ct == 1 || ct == 0x302 || ct == 0x303 ? ct : 1) << 16 | ct);
+        state(NV40TCL_BLEND_EQUATION, 0x80060000u | (blend ? eq[bl & 7] : 0x8006)); if (cm & 7) state(NV40TCL_COLOR_MASK, value[NV40TCL_COLOR_MASK >> 2] | 0x1000000);
+    }
     static const u16 lo[16] = { 0x1500, 0x1501, 0x1502, 0x1503, 0x150F, 0x150C, 0x1505, 0x150A, 0x150E, 0x1507, 0x1508, 0x1506, 0x1509, 0x1504, 0x150B, 0x150D };
     u32 l = R[0x102] & 15; if (!blend && l == 6) { l = 3; state(NV40TCL_COLOR_MASK, 0); }      // the colour stays as it is: shadow volumes
     int logic = !blend && l != 3; state(NV40TCL_COLOR_LOGIC_OP_ENABLE, logic); if (logic) state(NV40TCL_COLOR_LOGIC_OP, lo[l]);
     state(NV40TCL_DEPTH_CONTROL, 1);
 }
+// ---- the upper screen's draws are kept until all of them are there, then sent once as they are, and at 60 pictures a
+// second once more before that, half way from the frame before
+typedef struct { u32 at, n; float rest[6][4]; float (*cf)[4]; } Kept;
+static struct { u32 *buf, used, turn; int n, on, whole; } rec; static Kept kept[INTERP_MOST];
+enum { REC_WORDS = 384 << 10 };
+static int part = 2 /* 0 the upper screen, 1 its other eye, 2 after that */, touching; static struct { u32 top, bottom; int on; } soon;
+static void forget(void) { memset(known, 0, sizeof known); memset(sent_known, 0, sizeof sent_known); }
+static void next_frame(void) { rsx_next(); frame++; free_old(); hd_tick(frame); }
+static void play(int middle) {
+    static float cf[96][4]; memset(sent_known, 0, sizeof sent_known);
+    for (int i = 0; i < rec.n; i++) {
+        Kept *k = &kept[i]; rsx_room(); const float (*c)[4] = (const float (*)[4])k->cf; if (middle) { interp_middle(i, cf); c = (const float (*)[4])cf; }
+        constants(0, c, 96); constants(VPC_K, (const float (*)[4])k->rest, 6); memcpy(rsx_at, rec.buf + k->at, k->n * 4); rsx_at += k->n;
+    }
+}
+static void play_plain(void) {                  // before all of them are there: something has to make room
+    if (!rec.on || !rec.n) return; play(0); rec.n = 0; rec.used = 0; rec.whole = 0; interp_forget(); interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
+}
+static void start_top(void) {
+    next_frame(); part = 0; touching = 0; if (!set[S_FPS60] || rec.on) return;
+    if (!rec.buf) { rec.buf = memalign(16, REC_WORDS * 4); if (!rec.buf || !interp_open()) k_fatal("no memory for 60 pictures a second"); }
+    rec.on = rec.whole = 1; rec.n = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
+}
+static void gpu_soon(void);
 static void draw(int kind) {
     u32 count = kind == 2 ? pica.imm_n : R[0x228]; if (!ready || !count) return;
-    draws++; rsx_room(); if (!bind_target()) { dropped++; return; }
-    VpIn in[16]; if (kind == 2) { memset(in, 0, sizeof in); memset(attr, 0, sizeof attr); nattr = 0; } else read_layout(in);
-    Fp *f = find_fp(); const FpKey *key = &fps[last_fp].k; Vp *v = find_vp(in, f->vary); if (f->bad || v->bad) { dropped++; return; }
+    if (soon.on) gpu_soon();
+    static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
+    if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? TOP : OTHER;
+    if (what == TOP && part == 2) start_top();
+    if (what == TOP && part == 1) return;       // the other eye's picture: a television has no use for it
+    if (what == TOUCH && !touching) {
+        if (rec.on) { play_plain(); rec.on = 0; }
+        touching = 1; if (!touch_c.mem) { make(&touch_c, 3, 240, 320, 1, 0, 1 << set[S_AA]); make(&touch_z, 4, 240, 320, 1, 1, 1 << set[S_AA]); }
+        touch_begin(); touch_c.clear = touch_z.clear = 1; touch_c.clear_value = single ? 0xFF : 0; touch_z.clear_value = 0xffffff; target_set = 0;
+    }
     // the vertices it reads
     u32 first = R[0x22A], n = count, ix = R[0x227], iva = 0; int wide = ix >> 31;
     if (kind == 1) {
         iva = pa_to_va(((R[0x200] & 0x1fffffff) << 3) + (ix & 0x7fffffff)); u32 lo = ~0u, hi = 0;
-        for (u32 i = 0; i < count; i++) { u32 q = wide ? rd16(iva + 2 * i) : rd8(iva + i); if (q < lo) lo = q; if (q > hi) hi = q; }
+        for (u32 i = 0; i < count; i++) { u32 q = wide ? rd16(iva + 2 * i) : rd8(iva + i); if (i < 900) ids[i] = q; if (q < lo) lo = q; if (q > hi) hi = q; }
         first = lo; n = hi - lo + 1;
     }
+    float fix[2][4] = { { 0, 1, 0, 0 }, { 1, 0, 0, 0 } };
+    if (what == TOP && single && !top_draw(kind == 1 ? ids : 0, first, count, kind == 2, fix)) return;
+    if (what == TOUCH) { int there = touch_draw(kind == 1 ? ids : 0, first, count, kind == 2, &restart); if (restart) { touch_c.clear = touch_z.clear = 1; } if (!there) return; }
+    draws++; rsx_room();
+    int keep = rec.on && what != TOUCH; Kept *k = 0; IDraw *id = 0;
+    u32 most = count * 2 + 32768 + 25 * 1024 + FP_WORDS * 4; if (kind == 2) most += count * 192; else { for (int l = 0; l < 12; l++) most += n * (R[0x205 + 3 * l] >> 16 & 255) + 256; most += n * 64; }
+    if (keep && (rec.n == INTERP_MOST || rec.used + 8192 > REC_WORDS || !rsx_fits(most + (512 << 10)))) play_plain();
+    if (keep) { k = &kept[rec.n]; id = interp_new(); if (!id) keep = 0; }
+    if (keep) { rsx_aside(rec.buf + rec.used); k->at = rec.used; }
+    if (!bind_target(what)) goto lost;
+    VpIn in[16]; if (kind == 2) { memset(in, 0, sizeof in); memset(attr, 0, sizeof attr); nattr = 0; } else read_layout(in);
+    Fp *f = find_fp(); const FpKey *key = &fps[last_fp].k; Vp *v = find_vp(in, f->vary); if (f->bad || v->bad) goto lost;
     u32 bytes = f->words * 4 + 25 * 1024 + count * 2 + 4096; if (kind == 2) bytes += count * 192; else for (int l = 0; l < 12; l++) bytes += n * buffers[l].stride + 256;
     for (int a = 0; a < nattr; a++) if (attr[a].kind == 2) bytes += n * 16 + 128;
     rsx_reserve(bytes); bind_textures(key->tex); if (key->light || (key->buffer & 7) == 5) bind_tables(key); else state(NV40TCL_TEX_ENABLE(3), 0);
-    static float num[FPN_COUNT][4]; fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(); constants(0, pica.cf, 96);
-    static const float upright[6][4] = { { 0, 1, .5f, -1 }, { 0, 1, 0, 0 }, { 1, 0, 0, 0 }, { 0, 0, 2, 1 }, { 0, 0, 0, 1 }, { 128, -256, 0, 0 } }, plain[2][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 } };
-    constants(VPC_K, upright, 6); if (!colour->turned) constants(VPC_FIX, plain, 2);
+    static float num[FPN_COUNT][4]; fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(what == TOUCH && single);
+    float rest[6][4] = { { 0, 1, .5f, -1 }, { 0, 1, 0, 0 }, { 1, 0, 0, 0 }, { 0, 0, 2, 1 }, { 0, 0, 0, 1 }, { 128, -256, 0, 0 } };
+    if (colour->turned) memcpy(rest[1], fix, sizeof fix); else { static const float plain[2][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 } }; memcpy(rest[1], plain, sizeof plain); }
+    if (!keep) { constants(0, (const float (*)[4])pica.cf, 96); constants(VPC_K, (const float (*)[4])rest, 6); }
     u32 used = v->inputs, have = 0;
     if (kind == 2) {
         u32 at; u64 perm = R[0x2BB] | (u64)R[0x2BC] << 32; int m = (R[0x242] & 15) + 1; if (m > 12) m = 12; memcpy(rsx_ring(count * 192, &at), pica_imm, count * 192);
@@ -295,22 +357,42 @@ static void draw(int kind) {
     rsx_reg(NV40TCL_BEGIN_END, mode); u32 reg = kind == 1 ? NV40TCL_VB_INDEX_BATCH_DRAW : NV40TCL_VB_VERTEX_BATCH;
     for (u32 at = 0; at < count;) { u32 m = (count - at + 255) / 256; if (m > 1000) m = 1000; rsx_word(0x40000000 | m << 18 | reg); while (m--) { u32 q = count - at < 256 ? count - at : 256; rsx_word((q - 1) << 24 | at); at += q; } }
     rsx_reg(NV40TCL_BEGIN_END, 0);
+    if (!keep) return;
+    k->n = rsx_aside_end() - (rec.buf + rec.used); if (k->n > 7600) k_fatal("a draw of %u words", k->n);
+    rec.used += k->n; rec.n++; memcpy(k->rest, rest, sizeof rest); k->cf = id->cf;
+    memcpy(id->cf, pica.cf, sizeof id->cf); memcpy(id->own, pica.own, 12); memset(pica.own, 0, 12);
+    id->key[0] = kind == 2 ? 0x10000 | R[0x2BA] : R[0x2BA] & 0xffff; id->key[1] = R[0x203]; id->key[2] = R[0x227]; id->key[3] = count; id->key[4] = R[0x80] & 7 ? R[0x85] : 0; id->key[5] = R[0x11D];
+    id->depth = R[0x107] & 1; id->writes = R[0x107] >> 12 & 1; id->stencil = R[0x105] & 1; id->still = what == TOP && single && top_still(); return;
+lost:
+    dropped++; if (keep) { rsx_aside_end(); interp_undo(); forget(); target_set = 0; }
 }
 void pica_draw(int indexed) { draw(indexed); }
 void pica_draw_imm(void) { draw(2); }
-const uint32_t *pica_jump(uint32_t pa, uint32_t bytes) { u32 va = pa_to_va(pa); if (!va) return 0; cap_jump(va, bytes); return P(va); }
+const uint32_t *pica_jump(uint32_t pa, uint32_t bytes) { u32 va = pa_to_va(pa); if (!va) return 0; return P(va); }
 void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; pica_list(w, va, bytes); if (ready) rsx_submit(); }
 
 // ---- copies
-static void quad(const Surf *s, float sx, float sy, float sw, float sh, int smooth, int x, int y, int w, int h, int tw, int th) {   // part of a surface over part of the target
+enum { PLAIN, OVER /* the touch screen's layer */, PAINT /* the menu */ };
+typedef struct { u32 offset, w, h, pitch, format; } Pic;
+static void flat_state(int x, int y, int w, int h, int tw, int th, int how) {
     rsx_room(); rsx_reserve(8192); rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
-    state(NV40TCL_DEPTH_TEST_ENABLE, 0); state(NV40TCL_DEPTH_WRITE_ENABLE, 0); state(STENCIL_ON, 0); state(NV40TCL_BLEND_ENABLE, 0); state(NV40TCL_COLOR_LOGIC_OP_ENABLE, 0); state(NV40TCL_CULL_FACE_ENABLE, 0); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_CONTROL, 1 << 4);
-    scissor(x, y, w, h); float v[8] = { tw * .5f, th * .5f, .5f, 0, tw * .5f, th * .5f, .5f, 0 }; viewport(v);
-    set_texture(0, s->offset, ARGB_ROWS, 1, s->pw, s->ph, s->pitch, 3 | 3 << 8 | 3 << 16, ON, (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV); for (int u = 1; u < 4; u++) state(NV40TCL_TEX_ENABLE(u), 0);
-    use_vp(&copy_vp); use_fp(&copy_fp, 0); u32 at; float *q = rsx_ring(64, &at), c[16];
+    state(NV40TCL_DEPTH_TEST_ENABLE, 0); state(NV40TCL_DEPTH_WRITE_ENABLE, 0); state(STENCIL_ON, 0); state(NV40TCL_COLOR_LOGIC_OP_ENABLE, 0); state(NV40TCL_CULL_FACE_ENABLE, 0); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_CONTROL, 1 << 4);
+    state(NV40TCL_BLEND_ENABLE, how != PLAIN);
+    if (how == OVER) { state(NV40TCL_BLEND_FUNC_SRC, 1); state(NV40TCL_BLEND_FUNC_SRC + 4, 0x302); } else if (how == PAINT) { state(NV40TCL_BLEND_FUNC_SRC, 0x302); state(NV40TCL_BLEND_FUNC_SRC + 4, 0x303); }
+    if (how) state(NV40TCL_BLEND_EQUATION, 0x80068006);
+    scissor(x, y, w, h); float v[8] = { tw * .5f, th * .5f, .5f, 0, tw * .5f, th * .5f, .5f, 0 }; viewport(v); for (int u = 1; u < 4; u++) state(NV40TCL_TEX_ENABLE(u), 0);
+}
+static void corners(const float *c, u32 n) {     // four of x, y, u, v to a piece
+    u32 at; rsx_reserve(n * 16 + 128); memcpy(rsx_ring(n * 16, &at), c, n * 16); for (int i = 0; i < 16; i++) array(i, i == 0 || i == 8, at + (i ? 8 : 0), 16, 2, 2);
+    state(0x1738, 0); rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); rsx_reg(NV40TCL_BEGIN_END, 8); for (u32 i = 0; i < n; i += 256) rsx_reg(NV40TCL_VB_VERTEX_BATCH, (n - i < 256 ? n - i - 1 : 255) << 24 | i); rsx_reg(NV40TCL_BEGIN_END, 0);
+}
+static void quad(const Surf *s, float sx, float sy, float sw, float sh, int smooth, float x, float y, float w, float h, int tw, int th, int how, Fp *f, const float (*num)[4]) {   // part of a surface over part of the target
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y, x1 = x + w + .99f, y1 = y + h + .99f; if (x1 > tw) x1 = tw; if (y1 > th) y1 = th; if (x1 <= x0 || y1 <= y0) return;
+    flat_state(x0, y0, x1 - x0, y1 - y0, tw, th, how);
+    set_texture(0, s->offset, ARGB_ROWS, 1, s->pw * (s->samples > 1 ? 2 : 1), s->ph * (s->samples > 2 ? 2 : 1), s->pitch, 3 | 3 << 8 | 3 << 16, ON, (smooth || s->samples > 1 ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV);
+    use_vp(&copy_vp); use_fp(f, num); float c[16];
     for (int i = 0; i < 4; i++) { float a = i == 1 || i == 2, b = i >= 2; c[4 * i] = (x + a * w) * 2 / tw - 1; c[4 * i + 1] = (y + b * h) * 2 / th - 1; c[4 * i + 2] = (sx + a * sw) / s->pw; c[4 * i + 3] = (sy + b * sh) / s->ph; }
-    memcpy(q, c, 64); for (int i = 0; i < 16; i++) array(i, i == 0 || i == 8, at + (i ? 8 : 0), 16, 2, 2);
-    state(0x1738, 0); rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); rsx_reg(NV40TCL_BEGIN_END, 8); rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24); rsx_reg(NV40TCL_BEGIN_END, 0);
+    corners(c, 4);
 }
 void gpu_fill(u32 from, u32 to, u32 value, u32 control) {
     if (new_one(2, from, to, value, control)) k_log("fill %08x-%08x with %08x (%x)", from, to, value, control);
@@ -322,16 +404,31 @@ void gpu_fill(u32 from, u32 to, u32 value, u32 control) {
     if (!k) value = (value & 0xffff) | value << 16;
     for (u32 *p = P(from), *e = P(to); p < e; p++) *p = value;
 }
+static void take(const Surf *s, Surf *p, float x, float y, float w, float h, int smooth) { rsx_room(); set_target(p->offset, p->pitch, p->offset, p->pitch, p->pw, p->ph, 1); target_set = 0; quad(s, x, y, w, h, smooth, 0, 0, p->pw, p->ph, p->pw, p->ph, PLAIN, &copy_fp, 0); }
+static Surf *picture(Surf *list, int i, u32 out, u32 w, u32 h, int turned) {
+    Surf *p = &list[i]; if (p->mem && (p->w != w || p->h != h || p->turned != turned)) { retire(p->mem); p->mem = 0; }
+    if (!p->mem) make(p, out, w, h, turned, 0, 1); p->addr = out; return p;
+}
 void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
     if (new_one(in, out, id, od, flags)) k_log("transfer %08x (%ux%u) -> %08x (%ux%u) %08x", in, id & 0xffff, id >> 16, out, od & 0xffff, od >> 16, flags);
-    Surf *s = inside(in); u32 w = od & 0xffff, h = od >> 16; if (!ready || !s || !w || !h) return;
-    int across = flags >> 24 & 3 ? 2 : 1, down = (flags >> 24 & 3) == 2 ? 2 : 1; w /= across; h /= down;
-    if (s->clear) { Surf *c = colour, *z = zeta; Surf none = { 0 }; colour = s; zeta = &none; rsx_room(); set_target(s->offset, s->pitch, s->offset, s->pitch, s->pw, s->ph); clear(); colour = c; zeta = z; }
-    Surf *p = 0; for (int i = 0; i < npics; i++) if (pics[i].addr == out) p = &pics[i];
-    if (p && (p->w != w || p->h != h || p->turned != s->turned)) { retire(p->mem); make(p, out, w, h, s->turned, 0); }
-    if (!p) { if (npics == 16) { rsx_finish(); for (int i = 0; i < npics; i++) rsx_free(pics[i].mem); npics = 0; } p = &pics[npics++]; make(p, out, w, h, s->turned, 0); }
-    u32 row = (in - s->addr) / (s->w * 4); rsx_room(); set_target(p->offset, p->pitch, p->offset, p->pitch, p->pw, p->ph); target_set = 0;
-    if (s->turned) quad(s, row * SCALE, 0, h * down * SCALE, w * across * SCALE, across > 1, 0, 0, p->pw, p->ph, p->pw, p->ph); else quad(s, 0, row * SCALE, w * across * SCALE, h * down * SCALE, across > 1, 0, 0, p->pw, p->ph, p->pw, p->ph);
+    Surf *s = inside(in); u32 w = od & 0xffff, h = od >> 16; if (touching && w == 240 && h == 320) s = &touch_c; if (!ready || !s || !w || !h) return;
+    int across = flags >> 24 & 3 ? 2 : 1, down = (flags >> 24 & 3) == 2 ? 2 : 1, touch_one = 0; w /= across; h /= down; u32 row = s == &touch_c ? 0 : (in - s->addr) / (s->w * 4);
+    if (s == &touch_c) { touch_end(); touching = 0; part = 2; touch_one = 1; }
+    else if (s->turned && s->h == 400 && w == 240) {
+        if (h == 400 && part == 1) { part = 2; return; }                                    // the other eye's
+    }
+    int i = 0; while (i < npics && pics[i].addr != out) i++;
+    if (i == npics) { if (npics == 16) { play_plain(); rsx_finish(); for (int k = 0; k < npics; k++) { rsx_free(pics[k].mem); if (mids[k].mem) rsx_free(mids[k].mem); } memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); npics = i = 0; } npics++; }
+    Surf *p = picture(pics, i, out, w, h, s->turned); float x = s->turned ? row * s->fx : 0, y = s->turned ? 0 : row * s->fy, sw = s->turned ? h * down * s->fx : w * across * s->fx, sh = s->turned ? w * across * s->fy : h * down * s->fy; mids[i].ready = 0;
+    int top = s->turned && h == 400 && !touch_one;
+    if (rec.on && !top) play_plain();
+    else if (rec.on) {                  // all of the upper screen's draws are there
+        int two = interp_match() && rec.whole && top && rec.n, n = rec.n; rec.on = 0; if (!rec.whole) interp_forget();
+        if (two) { play(1); take(s, picture(mids, i, out, w, h, 1), x, y, sw, sh, across > 1); mids[i].ready = 1; between++; }
+        rec.n = n; play(0); rec.n = 0; rec.used = 0; vp_turn = ++vp_turns; vp_used = 0; forget(); fixed_state();
+    }
+    if (s->clear) { Surf *c = colour, *z = zeta; Surf none = { 0 }; colour = s; zeta = &none; rsx_room(); set_target(s->offset, s->pitch, s->offset, s->pitch, s->pw, s->ph, s->samples); clear(); colour = c; zeta = z; }
+    take(s, p, x, y, sw, sh, across > 1); if (touch_one) p->touch = touch; if (top) { p->hud = hud_seen(); if (part != 1) part = 1; }
 }
 // What never changes. Showing a frame puts the RSX's registers back to the system's defaults, so nothing sent before it
 // counts any more (programs and their numbers stay).
@@ -343,23 +440,74 @@ static void fixed_state(void) {
     state(NV40TCL_DITHER_ENABLE, 0); state(NV40TCL_TWO_SIDE_LIGHT_EN, 0); state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0); state(NV40TCL_CLIP_PLANE_ENABLE, 0); state(NV40TCL_FRONT_FACE, 0x900);
     for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), 2);
 }
-static u32 last_top, last_bottom;
-void gpu_show(u32 top, u32 bottom) {
-    if (!ready) return;
-    const Surf *a = 0, *b = 0; for (int i = 0; i < npics; i++) { if (pics[i].addr == top) a = &pics[i]; if (pics[i].addr == bottom) b = &pics[i]; }
-    last_top = top; last_bottom = bottom; rsx_room(); u32 W = rsx_w, H = rsx_h; set_target(rsx_back(), W * 4, rsx_back(), W * 4, W, H); target_set = 0;
-    scissor(0, 0, W, H); state(NV40TCL_COLOR_MASK, 0x01010101); rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, 0); rsx_reg(NV40TCL_CLEAR_BUFFERS, 0xF0);
-    // both side by side: the upper one 7 parts of 10 of the width, the lower one the rest
-    int tw = W * 7 / 10, th = tw * 240 / 400, bw = W - tw, bh = bw * 240 / 320; if (th > (int)H) { th = H; tw = th * 400 / 240; }
-    if (a) quad(a, 0, 0, a->pw, a->ph, 1, 0, (H - th) / 2, tw, th, W, H);
-    if (b) quad(b, 0, 0, b->pw, b->ph, 1, tw, (H + th) / 2 - bh, bw, bh, W, H);
-    rsx_show(); fixed_state(); shows++; free_old();
+static u32 last_top, last_bottom; static int lines, smooth_edges, two; static float dimmed;
+static float colours[5][4];                     // three rows, then what is added: where alpha is 0, and for alpha
+static const float (*look(int layer))[4] {
+    float b = set[S_BRIGHT] / 100.f, c = set[S_CONTRAST] / 100.f, s = set[S_COLOUR] / 100.f, k = b * c; static const float lum[3] = { .299f, .587f, .114f };
+    for (int r = 0; r < 3; r++) for (int i = 0; i < 3; i++) colours[r][i] = k * (lum[i] * (1 - s) + (r == i ? s : 0));
+    for (int i = 0; i < 3; i++) { colours[3][i] = .5f * (1 - c); colours[4][i] = layer ? -.5f * (1 - c) : 0; } return (const float (*)[4])colours;
 }
-void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown (%08x %08x), %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, last_top, last_bottom, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); }
+static void piece(const Surf *t, const float *b, float x, float y, float h, float squash, float top) {     // x -1 left, 0 middle, 1 right edge; y the same down
+    float W = rsx_w, H = rsx_h, bh = b[1] - b[0], bw = b[3] - b[2]; if (!(bh > .01f && bw > .01f)) return;
+    float w = h * (bw * 320) / (bh * 240), edge = .0082f * H, px = x < 0 ? edge : x > 0 ? W - edge - w : (W - w) / 2, py = y < 0 ? edge : H - edge - h;
+    quad(t, (1 - b[3]) / 2 * t->pw, (1 - b[1]) / 2 * t->ph, bw / 2 * t->pw, bh / 2 * t->ph, 1, px, top + py * squash, w, h * squash, W, H, OVER, &show_fp, look(1));
+}
+static void paint_menu(float top, float squash) {
+    static Pic atlas; static void *mem; int n = 0; if (!menu_paint(&n) || !n) return;
+    if (!mem) { mem = room(MENU_TEXTURE * MENU_TEXTURE * 4, &atlas.offset); if (!mem) return; menu_texture(mem); }
+    float W = rsx_w, H = rsx_h; flat_state(0, 0, W, H, W, H, PAINT); set_texture(0, atlas.offset, ARGB_ROWS, 1, MENU_TEXTURE, MENU_TEXTURE, MENU_TEXTURE * 4, 3 | 3 << 8 | 3 << 16, ON, 2 << 24 | 2 << 16 | CONV); use_vp(&copy_vp);
+    static float c[MENU_PIECES * 16]; float col[1][4];
+    for (int i = 0; i < n;) {
+        int j = i; for (; j < n && menu_pieces[j].colour == menu_pieces[i].colour && j - i < 512; j++) { const MenuPiece *q = &menu_pieces[j]; for (int k = 0; k < 4; k++) { int a = k == 1 || k == 2, b = k >= 2; float *o = &c[(j - i) * 16 + 4 * k]; o[0] = (a ? q->x1 : q->x0) / 640 - 1; o[1] = (top + (b ? q->y1 : q->y0) / 720 * H * squash) * 2 / H - 1; o[2] = (a ? q->u1 : q->u0) / MENU_TEXTURE; o[3] = (b ? q->v1 : q->v0) / MENU_TEXTURE; } }
+        u32 v = menu_pieces[i].colour; col[0][0] = (v >> 16 & 255) / 255.f; col[0][1] = (v >> 8 & 255) / 255.f; col[0][2] = (v & 255) / 255.f; col[0][3] = (v >> 24) / 255.f; rsx_room(); rsx_reserve(8192 + (j - i) * 64); use_fp(&ui_fp, (const float (*)[4])col); corners(c, (j - i) * 4); i = j;
+    }
+}
+static void compose(u32 top_at, u32 bottom_at, int middle) {
+    const Surf *a = 0, *b = 0; for (int i = 0; i < npics; i++) { if (pics[i].addr == top_at && pics[i].mem) a = middle && mids[i].ready ? &mids[i] : &pics[i]; if (pics[i].addr == bottom_at && pics[i].mem) b = &pics[i]; }
+    int hud = 0; for (int i = 0; i < npics; i++) if (pics[i].addr == top_at) hud = pics[i].hud;
+    rsx_room(); float W = rsx_w, H = rsx_h, squash = set[S_SHAPE] ? .75f : 1, top = H * (1 - squash) / 2; set_target(rsx_back(), W * 4, rsx_back(), W * 4, W, H, 1); target_set = 0;
+    scissor(0, 0, W, H); state(NV40TCL_COLOR_MASK, 0x01010101); rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, 0); rsx_reg(NV40TCL_CLEAR_BUFFERS, 0xF0);
+    if (!single) {                      // both side by side: the upper one 7 parts of 10 of the width, the lower one the rest
+        float tw = W * .7f, th = tw * .6f, bw = W - tw, bh = bw * .75f, mid = H / 2 + th * squash / 2;
+        if (a) quad(a, 0, 0, a->pw, a->ph, 1, 0, mid - th * squash, tw, th * squash, W, H, PLAIN, &show_fp, look(0)); if (b) quad(b, 0, 0, b->pw, b->ph, 1, tw, mid - bh * squash, bw, bh * squash, W, H, PLAIN, &show_fp, look(0));
+    } else {
+        int panel = b && b->touch.kind == SCREEN_MENU; float want = panel ? set[S_DIM] / 100.f : 0; dimmed += (want - dimmed) * .25f; if (dimmed < .01f) dimmed = 0;
+        if (a) { const float (*l)[4] = look(0); for (int i = 0; i < 4; i++) for (int c = 0; c < 3; c++) colours[i][c] *= 1 - dimmed; quad(a, 0, 0, a->pw, a->ph, 0, 0, top, W, H * squash, W, H, PLAIN, &show_fp, l); }
+        if (panel) { float h = H * set[S_MENU_SIZE] / 100, w = h * 4 / 3; quad(b, 0, 0, b->pw, b->ph, 1, (W - w) / 2, top + (H - h) / 2 * squash, w, h * squash, W, H, OVER, &show_fp, look(1)); }
+        else if (b && b->touch.kind == SCREEN_HUD && hud) {
+            float h = .12115f * H * set[S_HUD_SIZE] / 100; static const signed char at[4][2] = { { 0, -1 }, { -1, 1 }, { 1, 1 }, { 0, 1 } }; int i = set[S_HUD_ITEM]; const Touch *t = &b->touch;
+            if (i) piece(b, t->box[HUD_ITEM], at[i - 1][0], at[i - 1][1], h, squash, top);
+            float up = 0; if (i == 2) up = h; if (set[S_HUD_NAME]) piece(b, t->box[HUD_NAME], -1, 1, h, squash, top - up * squash); up = i == 4 ? h : 0; if (set[S_HUD_MEDALS]) piece(b, t->box[HUD_MEDALS], 0, 1, h, squash, top - up * squash); up = i == 3 ? h : 0; if (set[S_HUD_LIVES]) piece(b, t->box[HUD_LIVES], 1, 1, h, squash, top - up * squash);
+        }
+    }
+    paint_menu(top, squash); rsx_show(); fixed_state(); shows++;
+}
+static Surf *const lone[] = { &touch_c, &touch_z };
+static void settle(void) {                      // what the player set since
+    int l = set[S_LINES] ? 1080 : 720; if (lines == l && smooth_edges == set[S_AA] && two == set[S_TWO_SCREENS]) return;
+    play_plain(); rec.on = 0; rec.n = 0; rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); for (int i = 0; i < npics; i++) { rsx_free(pics[i].mem); if (mids[i].mem) rsx_free(mids[i].mem); }
+    for (int i = 0; i < 2; i++) if (lone[i]->mem) { rsx_free(lone[i]->mem); lone[i]->mem = 0; }
+    memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); nsurfs = npics = 0; colour = zeta = 0; target_set = 0; interp_forget(); part = 2; touching = 0;
+    if (lines != l) rsx_mode(l); lines = l; smooth_edges = set[S_AA]; two = set[S_TWO_SCREENS]; single = !two; fixed_state();
+}
+static void aside(void (*fn)(void)) {           // the television's picture is put together while the next frame's draws are kept
+    static struct { u32 value[2048]; u8 known[2048]; } b; int on = rec.on; u32 used = vp_used, turn = vp_turn; int t = target_set; Surf *c = colour, *z = zeta;
+    if (on) { memcpy(b.value, value, sizeof value); memcpy(b.known, known, sizeof known); forget(); vp_turn = ++vp_turns; vp_used = 0; }
+    fn(); if (!on || !rec.on) return;
+    memcpy(value, b.value, sizeof value); memcpy(known, b.known, sizeof known); vp_used = used; vp_turn = turn; target_set = t; colour = c; zeta = z;
+}
+static void show_soon(void) { compose(soon.top, soon.bottom, 0); }
+static void show_now(void) { int m = 0; for (int i = 0; i < npics; i++) m |= pics[i].addr == last_top && mids[i].ready; compose(last_top, last_bottom, 1); soon.on = m; soon.top = last_top; soon.bottom = last_bottom; }
+static void gpu_soon(void) { if (rsx_flipping()) return; soon.on = 0; aside(show_soon); }
+void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; settle(); if (rec.on) { play_plain(); rec.on = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
+int gpu_waits(void) { if (ready && soon.on) gpu_soon(); return soon.on; }
+void gpu_show(u32 top, u32 bottom) { if (!ready) return; settle(); static int stuck; if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
+void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); hd_status(); }
+u32 gpu_shows(void) { return shows; }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
-    vp_copy(&building_vp); take_vp(&copy_vp, &building_vp); fp_copy(&building_fp); take_fp(&copy_fp, &building_fp);
-    fixed_state(); ready = 1;
+    vp_copy(&building_vp); take_vp(&copy_vp, &building_vp); fp_copy(&building_fp); take_fp(&copy_fp, &building_fp); fp_show(&building_fp); take_fp(&show_fp, &building_fp); fp_paint(&building_fp); take_fp(&ui_fp, &building_fp);
+    lines = 720; two = set[S_TWO_SCREENS]; single = !two; smooth_edges = set[S_AA]; fixed_state(); ready = 1; hd_start(); settle();
 }
 void gpu_copy(u32 in, u32 out, u32 size, u32 ig, u32 og) {
     if (new_one(in, out, size, ig, og)) k_log("copy %08x -> %08x %x bytes %08x %08x", in, out, size, ig, og);

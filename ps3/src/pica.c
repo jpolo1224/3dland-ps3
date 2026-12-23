@@ -12,7 +12,7 @@ static void four24(float *o, const uint32_t *w) { o[3] = pica_f24(w[0] >> 8); o[
 static void imm_end(void) { if (pica.imm_n) { pica_draw_imm(); pica.imm_n = 0; } }
 static void constant(uint32_t v) {
     pica.uni[pica.uni_n++ & 3] = v; int f32 = R[0x2C0] >> 31; if (pica.uni_n < (f32 ? 4u : 3u)) return;
-    if (pica.uni_at < 96) { float *o = pica.cf[pica.uni_at]; if (f32) for (int i = 0; i < 4; i++) o[i] = bits(pica.uni[3 - i]); else four24(o, pica.uni); }
+    if (pica.uni_at < 96) { pica.own[pica.uni_at >> 5] |= 1u << (pica.uni_at & 31); float *o = pica.cf[pica.uni_at]; if (f32) for (int i = 0; i < 4; i++) o[i] = bits(pica.uni[3 - i]); else four24(o, pica.uni); }
     pica.uni_at++; pica.uni_n = 0;
 }
 static void write(uint32_t id, uint32_t value, uint32_t mask) {

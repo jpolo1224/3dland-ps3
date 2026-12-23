@@ -23,4 +23,6 @@ void fp_numbers(float n[FPN_COUNT][4], const uint32_t *reg);
 // The tables, 256 x 32 texels of two 16-bit numbers (alpha red, green blue): the value, then the step to the next + 0.5; rows 0-23 light, 24 fog
 void fp_tables(uint32_t *texels, const uint32_t light[24][256], const uint32_t fog[128]);
 void fp_table(uint32_t *row, const uint32_t *light); void fp_fog(uint32_t *row, const uint32_t *fog);    // one row
+void fp_show(FpCode *o);        // texture 0 through numbers 0-2 (rows), 3 and 4 times alpha added
+void fp_paint(FpCode *o);       // texture 0 times number 0
 void fp_copy(FpCode *o);        // texture 0 as it is

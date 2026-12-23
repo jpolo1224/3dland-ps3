@@ -1,5 +1,9 @@
 // Super Mario 3D Land on the PS3: the game file is found, its program put in memory, and the game started.
 #include "g3.h"
+#include "setup.h"
+#include "settings.h"
+#include "menu.h"
+#include "mods.h"
 #include <sys/process.h>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
@@ -18,17 +22,19 @@ u32 host_of(u32 pc) {
 int main(void) {
     k_init(); k_log("Super Mario 3D Land for PS3");
     sysModuleLoad(SYSMODULE_FS); sysModuleLoad(SYSMODULE_IO); sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_system, 0);
+    settings_load(); if (!setup_files()) return 0;
     if (fs_open_game("/dev_hdd0/game/SM3LPS301/USRDIR/game.cci")) return 1;
-    int prio = fs_load_code(); if (prio < 0) return 1;
+    int prio = fs_load_code(); if (prio < 0) return 1; mods_start();
     // where a function starts, the game's memory now names its translation (see glue.S)
     for (u32 i = 0; i < game_function_count; i++) { u32 h = game_functions[2 * i]; *(u32 *)P(*(u32 *)P(h - 4)) = h; }
     k_log("%u functions; starting", game_function_count);
     k_run_main(VA_IMAGE, prio);
     u64 next = k_us(), told = next;
-    while (!quit) {
+    while (!quit && !game_ends) {
         next += 16667; u64 now = k_us(); if (next > now) sysUsleep(next - now); else if (now - next > 100000) next = now;
-        input_update(); gsp_vblank(); sysUtilCheckCallback();
-        if (now - told > 5000000) { told = now; gsp_status(); gpu_status(); k_report(); }
+        input_update(); if (menu_open) gsp_redraw(); else gsp_vblank(); sysUtilCheckCallback();
+        if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n == 60) { n = 0; gpu_status(); } }
     }
-    k_log("closed"); sysProcessExit(0); return 0;
+    k_log("closed"); if (game_ends == 2) sysProcessExitSpawn2("/dev_hdd0/game/SM3LPS301/USRDIR/EBOOT.BIN", 0, 0, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+    sysProcessExit(0); return 0;
 }

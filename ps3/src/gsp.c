@@ -8,7 +8,7 @@
 enum { IRQ_PSC0, IRQ_PSC1, IRQ_VBLANK_TOP, IRQ_VBLANK_BOTTOM, IRQ_PPF, IRQ_P3D, IRQ_DMA };
 #define QUEUES 4
 static sys_lwmutex_t G, I; static sys_lwcond_t work, idle; static int have;
-static KObject *shared, *events[QUEUES]; static int nthreads, busy, asked, show;
+static KObject *shared, *events[QUEUES]; static int nthreads, busy, asked, show, again;
 static u32 lcd[0x200 / 4], swaps[2]; u32 g_frames;
 typedef struct { u32 addr, stride, format; } Screen;
 static Screen screens[2];
@@ -50,6 +50,7 @@ void gsp_vblank(void) {
     if (behind || !sh()) return;                 // the game keeps the pace of the graphics
     take_screen(0); take_screen(1); if (show) { lock(); asked = 1; sysLwCondSignal(&work); unlock(); } interrupt(IRQ_VBLANK_TOP); interrupt(IRQ_VBLANK_BOTTOM);
 }
+void gsp_redraw(void) { if (!have) return; lock(); again = asked = 1; sysLwCondSignal(&work); unlock(); }
 int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format) { *addr = screens[s].addr; *stride = screens[s].stride; *format = screens[s].format; return *addr != 0; }
 
 // A list of drawing commands is copied when the game queues it: it uses the memory again long before we get to it
@@ -85,7 +86,6 @@ static int next(u32 w[8], u32 **list) {
 }
 static int run(const u32 *w, u32 *list) {
     TR("gx %02x %08x %08x %08x %08x %08x %08x %08x", w[0] & 0xff, w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-    cap_command(w, list);
     switch (w[0] & 0xff) {
     case 0: g_copy(w[2], w[1], w[3]); return IRQ_DMA;
     case 1: gpu_list(list ? list : P(w[1]), w[1], w[2]); if (list) free(list); return IRQ_P3D;
@@ -99,8 +99,9 @@ static void worker(void *p) {
     (void)p; gpu_init(); lock();
     for (;;) {
         u32 w[8], *list;
-        if (show) { show = 0; unlock(); gpu_show(screens[0].addr, screens[1].addr); lock(); }
-        if (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) sysLwCondWait(&work, 0); continue; }
+        if (show) { show = again = 0; unlock(); gpu_show(screens[0].addr, screens[1].addr); lock(); }
+        else if (again) { again = 0; unlock(); gpu_redraw(); lock(); }
+        if (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) { unlock(); int soon = gpu_waits(); lock(); if (!asked) sysLwCondWait(&work, soon ? 1000 : 0); } continue; }
         busy = 1; unlock(); int irq = run(w, list); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
     }
 }

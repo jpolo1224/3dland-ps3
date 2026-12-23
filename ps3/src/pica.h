@@ -11,6 +11,7 @@ typedef struct {
     uint32_t light[24][256], fog[128];  // tables: 0-6 D0 D1 - FR RB RG RR, 8-15 spot, 16-23 distance
     uint32_t prog_at, swz_at, uni_at, uni_n, uni[4], fixed_at, fixed_n, fix[3], light_at, light_kind, fog_at, imm_attr, imm_n;
     uint32_t prog_version, light_version, fog_version, light_dirty;
+    uint32_t own[3];                    // constants set since whoever listens cleared this
 } Pica;
 #define IMM_MAX 512
 extern Pica pica; extern float pica_imm[IMM_MAX][12][4];

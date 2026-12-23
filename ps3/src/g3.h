@@ -115,9 +115,9 @@ void dsp_handle(struct KThread *t, u32 *cmd, KObject *s);
 void input_bind(KObject *shared, KObject *event);
 void input_update(void);
 // ---- gpu.c
-extern int cap_want;                          // set: the next picture is kept in a file (capture.c)
-void cap_command(const u32 *w, const u32 *list); void cap_jump(u32 va, u32 bytes);
-void k_freeze(int on); int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format); extern u32 g_frames;
+void k_pause(int on); extern volatile int k_paused;       // the game's threads stop at their next system call
+void gsp_redraw(void);                      // the picture again, with what is over it
+int gpu_waits(void); void gpu_redraw(void); int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format); extern u32 g_frames;
 void gpu_init(void); void gpu_show(u32 top, u32 bottom); void gpu_status(void);
 void gpu_list(const u32 *words, u32 va, u32 bytes);
 void gpu_fill(u32 from, u32 to, u32 value, u32 control);

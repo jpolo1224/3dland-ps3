@@ -5,8 +5,12 @@ extern uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn;    // where the next command go
 int rsx_open(void);
 void rsx_room(void);                                // room for 8192 words
 void rsx_submit(void); void rsx_finish(void);
-void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depth_pitch, uint32_t w, uint32_t h);
-uint32_t rsx_back(void); void rsx_show(void);
+void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depth_pitch, uint32_t w, uint32_t h, int samples /* 1, 2, 4 */);
+uint32_t rsx_back(void); void rsx_show(void); int rsx_flipping(void);
+int rsx_mode(uint32_t lines);                       // 720 or 1080, where the television takes it; 0: as it was
+void rsx_next(void);                                // a new frame: the other half of the ring, once the chip is done with it
+int rsx_fits(uint32_t bytes);                       // without starting the ring over
+void rsx_aside(uint32_t *to); uint32_t *rsx_aside_end(void);    // commands go to memory instead; where they ended
 void *rsx_alloc(uint32_t bytes, uint32_t *offset); void rsx_free(void *p);
 void rsx_reserve(uint32_t bytes); void *rsx_ring(uint32_t bytes, uint32_t *offset);     // reserve first, once for each draw
 static inline void rsx_cmd(uint32_t reg, uint32_t words) { *rsx_at++ = words << 18 | reg; }

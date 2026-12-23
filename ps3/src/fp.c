@@ -250,3 +250,8 @@ void fp_table(uint32_t *t, const uint32_t *light) { for (int i = 0; i < 256; i++
 void fp_fog(uint32_t *t, const uint32_t *fog) { for (int i = 0; i < 128; i++) { int d = fog[i] & 0x1fff; if (d >= 0x1000) d -= 0x2000; t[i] = pair((fog[i] >> 13 & 0x7ff) / 2047.f, d / 2047.f); } }
 void fp_tables(uint32_t *t, const uint32_t light[24][256], const uint32_t fog[128]) { for (int l = 0; l < 24; l++) fp_table(t + l * 256, light[l]); fp_fog(t + 24 * 256, fog); }
 void fp_copy(FpCode *o) { memset(o, 0, sizeof *o); o->regs = 2; FpKey k; memset(&k, 0, sizeof k); F f = { o, &k, 0 }; tex(&f, R_PREV, 0, in_(I_TC)); o->w[f.last] |= halves(1); }
+void fp_show(FpCode *o) {
+    memset(o, 0, sizeof *o); o->regs = 2; FpKey k; memset(&k, 0, sizeof k); F f = { o, &k, 0 }; tex(&f, R_T0, 0, in_(I_TC));
+    for (int i = 0; i < 3; i++) o2(&f, DP3, R_T1, X << i, r_(R_T0), num(i), 0); mad(&f, R_T1, XYZ, one(r_(R_T0), 3), num(4), r_(R_T1), 0); o2(&f, ADD, R_PREV, XYZ, r_(R_T1), num(3), 1); o1(&f, MOV, R_PREV, W, r_(R_T0), 0); o->w[f.last] |= halves(1);
+}
+void fp_paint(FpCode *o) { memset(o, 0, sizeof *o); o->regs = 2; FpKey k; memset(&k, 0, sizeof k); F f = { o, &k, 0 }; tex(&f, R_T0, 0, in_(I_TC)); o2(&f, MUL, R_PREV, ALL, r_(R_T0), num(0), 0); o->w[f.last] |= halves(1); }

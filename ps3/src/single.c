@@ -1,0 +1,141 @@
+// After 3DNewLand's native/runtime/pica_sw.c, pica.c and nl/screen.cpp (GPL-3.0-or-later, src GPL-2.0-or-later), which found
+// how the game's draws are told apart. Clip space here is the 3DS's: x runs up its screen, y from right to left.
+#include "single.h"
+void mods_map(void);
+#include "pica.h"
+#include "shade.h"
+#include "buttons.h"
+#include <math.h>
+#include <string.h>
+#ifdef TEX_CHECK
+extern uint8_t *g_mem;
+static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
+static uint32_t pa_to_va(uint32_t p) { return p >= 0x20000000u ? p - 0x20000000u + 0x14000000u : p >= 0x18000000u && p < 0x18600000u ? p - 0x18000000u + 0x1F000000u : p; }
+#else
+#include "g3.h"
+#endif
+#define R pica.reg
+#define NATIVE (400.f / 240.f)
+#define SQUEEZE (15.f / 16.f)           // 5:3 in 16:9
+#define MOST 900
+int single = 1, map_open; Touch touch;
+static unsigned frame, time_frame; static float pos[MOST][4], uv[MOST][2];
+int hud_seen(void) { return time_frame && frame - time_frame < 16; }
+
+// a texture by what is in it: the same for every player (3DNewLand's keys)
+static struct { uint32_t va, dim, fmt, key; } keys[96]; static int nkeys;
+static uint32_t key_of(void) {
+    static const uint8_t bits[16] = { 32, 24, 16, 16, 16, 16, 16, 8, 8, 8, 4, 4, 4, 8 }; if (!(R[0x80] & 1)) return 0;
+    uint32_t dim = R[0x82], w = dim >> 16 & 0x7ff, h = dim & 0x7ff, fmt = R[0x8E] & 15, n = w * h * bits[fmt] / 8, va = pa_to_va((R[0x85] & 0xfffffff) << 3); if (!n || va < 0x14000000u || va >= 0x1F600000u) return 0; if (n > 0x10000) n = 0x10000;
+    for (int i = 0; i < nkeys; i++) if (keys[i].va == va && keys[i].dim == dim && keys[i].fmt == fmt) return keys[i].key;
+    uint32_t k = 2166136261u ^ (w << 20 | h << 8 | fmt); for (uint32_t i = 0; i < n; i += 4) k = (k ^ rd32(va + i)) * 16777619u; if (!k) k = 1;
+    if (nkeys < 96) { keys[nkeys].va = va; keys[nkeys].dim = dim; keys[nkeys].fmt = fmt; keys[nkeys++].key = k; } return k;
+}
+typedef struct { float x0, x1, y0, y1, w0, w1; int front; } Box;
+static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
+    *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1 }; if (!n || n > MOST) return 0; if (!sent) shade_begin();
+    for (uint32_t i = 0; i < n; i++) {
+        float *p = pos[i]; if (sent) shade_sent(i, p, uv[i]); else shade_vertex(ids ? ids[i] : first + i, p, uv[i]);
+        if (!(p[3] > 1e-6f)) { b->front = 0; return 1; }
+        float x = p[0] / p[3], y = p[1] / p[3]; if (x < b->x0) b->x0 = x; if (x > b->x1) b->x1 = x; if (y < b->y0) b->y0 = y; if (y > b->y1) b->y1 = y; if (p[3] < b->w0) b->w0 = p[3]; if (p[3] > b->w1) b->w1 = p[3]; if (b->w1 > b->w0 * 1.15f) return 1;
+    }
+    return 1;
+}
+
+// ---- the 3D screen
+static float lens_x, lens_y;
+static float aspect(void) {             // what the camera in the program's constants was made for, 0: there is none
+    static int last = 86;
+    for (int pass = 0; pass < 2; pass++) for (int k = pass ? 0 : last; k + 3 < 96; k++) {
+        const float *a = pica.cf[k], *b = pica.cf[k + 1], *d = pica.cf[k + 3];
+        if (a[0] == 0 && a[1] > 0 && fabsf(a[2]) < .25f && a[3] == 0 && b[0] < 0 && b[1] == 0 && fabsf(b[2]) < .25f && b[3] == 0 && d[0] == 0 && d[1] == 0 && d[2] == -1 && d[3] == 0) { last = k; lens_x = a[2]; lens_y = b[2]; rumble_lens(lens_x, lens_y); return a[1] / -b[0]; }
+        if (!pass) break;
+    }
+    return 0;
+}
+typedef struct { float sx, sy, ox, oy; } Place;
+static int world(Place *p) {            // camera.c made the camera wider: back to the game's own size, with more at the sides
+    float a = aspect();
+    if (a > NATIVE + .01f && a < 8) { float g = a / NATIVE; *p = (Place){ g, SQUEEZE * g * g, 0, 0 }; p->ox = p->sx * (1 - 1 / g) * lens_x; p->oy = p->sy * (1 - 1 / (g * g)) * lens_y; return 1; }
+    if (a > NATIVE - .05f) { *p = (Place){ 1 / SQUEEZE, 1, 0, 0 }; return 1; }        // a camera of 5:3: as wide as the picture
+    return 0;
+}
+static int still; int top_still(void) { return still; }
+typedef struct { float x0, x1, y0, y1; } Rect;
+static Rect now[256], groups[256]; static int nnow, ngroups; static unsigned seen;
+static void make_groups(void) {         // pieces on one line belong together: "WORLD 1-1" is four draws
+    static short parent[256]; for (int i = 0; i < nnow; i++) parent[i] = i;
+#define ROOT(i) ({ int r_ = i; while (parent[r_] != r_) r_ = parent[r_]; r_; })
+    for (int i = 0; i < nnow; i++) for (int j = i + 1; j < nnow; j++) {
+        const Rect *a = &now[i], *b = &now[j]; float lap = fminf(a->x1, b->x1) - fmaxf(a->x0, b->x0), h = fminf(a->x1 - a->x0, b->x1 - b->x0);
+        if (lap < .5f * h || a->y0 > b->y1 + .05f || b->y0 > a->y1 + .05f) continue; int p = ROOT(i), q = ROOT(j); if (p != q) parent[q] = p;
+    }
+    static short slot[256]; ngroups = 0; for (int i = 0; i < nnow; i++) if (ROOT(i) == i) { slot[i] = ngroups; groups[ngroups++] = now[i]; }
+    for (int i = 0; i < nnow; i++) { Rect *g = &groups[slot[ROOT(i)]]; const Rect *b = &now[i]; if (b->x0 < g->x0) g->x0 = b->x0; if (b->x1 > g->x1) g->x1 = b->x1; if (b->y0 < g->y0) g->y0 = b->y0; if (b->y1 > g->y1) g->y1 = b->y1; }
+    nnow = 0;
+}
+static int flat(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Place *p) {     // 0: not the interface, 1 placed, 3 left out
+    Box b; if (!shade_all(ids, first, n, sent, &b) || !b.front || b.w1 > b.w0 * 1.15f) return 0;
+    uint32_t dim = R[0x82], fmt = R[0x8E] & 15; int tex = R[0x80] & 1;
+    if (tex && n <= 6 && b.x1 < 0 && b.y0 > .3f && ((dim == 0x400020 && fmt == 11 && key_of() == 0x64a44b66) || (dim == 0x200020 && fmt == 5 && key_of() == 0x257f31fa) || (dim == 0x80008 && fmt == 10 && key_of() == 0xdc38d7a7))) return 3;   // "3D"
+    if (tex && n == 12 && dim == 0x400040 && fmt == 11 && b.x0 < -1.1f && b.x1 > 1.1f && b.y0 < -1.1f && b.y1 > 1.1f && key_of() == 0x93b139ce) return 3;      // the binoculars' edge
+    if (tex && dim == 0x800080 && fmt == 11 && (key_of() == 0xed7fc8ed || key_of() == 0x0d7b4b9f)) { still = 1; *p = (Place){ 1, SQUEEZE, 0, 0 }; return 1; }  // the circle that closes on Mario
+    if (tex && n == 24 && dim == 0x80008 && fmt == 10 && key_of() == 0xdc38d7a7) { still = 1; *p = (Place){ 1, SQUEEZE, 0, 0 }; return 1; }     // the black around it
+    int across = b.y1 - b.y0 >= 1.96f, down = b.x1 - b.x0 >= 1.96f;
+    if (across || down) {               // a panel, a curtain, a fade: as wide as the picture; a picture shown whole keeps its shape
+        uint32_t w = dim >> 16 & 0x7ff, h = dim & 0x7ff; float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f; int whole = 0;
+        if (tex && w >= 64 && h >= 64) {
+            for (uint32_t i = 0; i < n; i++) { u0 = fminf(u0, uv[i][0]); u1 = fmaxf(u1, uv[i][0]); v0 = fminf(v0, uv[i][1]); v1 = fmaxf(v1, uv[i][1]); }
+            whole = u0 >= -.01f && u1 <= 1.01f && v0 >= -.01f && v1 <= 1.01f && !(fabsf(u1 - u0 - 240.f / w) < .01f && fabsf(v1 - v0 - 400.f / h) < .01f);
+        }
+        if (!whole) { *p = (Place){ 1, 1, 0, 0 }; if (!across) { p->sy = SQUEEZE; p->oy = (b.y0 + b.y1) * .5f * (1 - SQUEEZE); } return 1; }
+    }
+    if (b.w0 > 1.5f) { const float *c = pica.cf[0], *d = pica.cf[3]; if (!(c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] == 0 && d[1] == -1 && d[2] == 0 && d[3] == 0)) return 0; }       // an effect, by the world's camera
+    if (seen != frame) { seen = frame; make_groups(); }
+    float cx = (b.x0 + b.x1) * .5f, cy = (b.y0 + b.y1) * .5f, my = cy;
+    for (int i = 0; i < ngroups; i++) if (cx >= groups[i].x0 && cx <= groups[i].x1 && cy >= groups[i].y0 && cy <= groups[i].y1) { my = (groups[i].y0 + groups[i].y1) * .5f; break; }
+    if (nnow < 256) now[nnow++] = (Rect){ b.x0, b.x1, b.y0, b.y1 };
+    *p = (Place){ 1, SQUEEZE, 0, my < -1.f / 3 ? SQUEEZE - 1 : my > 1.f / 3 ? 1 - SQUEEZE : 0 };
+    if (b.x1 >= .9f && b.y0 <= -.9f && cx > 1.f / 3) time_frame = frame ? frame : 1;
+    return 1;
+}
+int top_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, float fix[2][4]) {
+    Place p = { 1, 1, 0, 0 }; still = 0; int depth = R[0x107] & 1, shadow = (R[0x100] & 3) == 3; uint32_t t = (R[0x85] & 0xfffffff) << 3;
+    if (depth && !shadow) { if (!world(&p)) p.sy = SQUEEZE; }
+    else if (!depth && !(R[0x80] & 1 && t >= 0x18000000u && t < 0x18600000u)) { int k = flat(ids, first, n, sent, &p); if (k == 3) return 0; if (!k && !world(&p)) p = (Place){ 1, 1, 0, 0 }; }
+    const float f[2][4] = { { 0, p.sy, 0, p.oy }, { p.sx, 0, 0, p.ox } }; memcpy(fix, f, sizeof f); return 1;
+}
+
+// ---- the touch screen
+static int in(const uint32_t *l, int n, uint32_t k) { while (n--) if (l[n] == k) return 1; return 0; }
+#define IN(l, k) in(l, sizeof l / 4, k)
+static const uint32_t menus[] = { 0x4f79fdd0, 0x6f4d42ec, 0x0573b779, 0x4ea50f87, 0x9ff559b7, 0xad45bbfd, 0x171a67a3, 0xca1f3915, 0xafe5f24b, 0x6eda0dd8, 0xc092a841, 0xe581d045 }, guide[] = { 0xffb245fa, 0xaf0b94e4, 0xebe9c903, 0xdeba7f8d },
+    course[] = { 0x42bb2088, 0xb9677785, 0x7a9afa54, 0x43275a89 }, map[] = { 0x249082f4, 0x552492bd, 0x92fff6da, 0x146c412f, 0x96b0a9a9, 0xd14c4afc, 0xb912b655, 0x2102ccb7, 0xa448ef7a };
+static uint32_t had[64]; static int nhad, any; static float box[HUD_PIECES][4];
+static int count(const uint32_t *l, int n) { int c = 0; for (int i = 0; i < nhad; i++) c += in(l, n, had[i]); return c; }
+#define COUNT(l) count(l, sizeof l / 4)
+void touch_begin(void) { buttons_seen_begin(); nhad = any = nkeys = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
+int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
+    uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
+    Box b; int there = shade_all(ids, first, n, sent, &b) && b.front;
+    if (there && k) { const float q[4] = { (1 - b.y1) * 160, (1 - b.y0) * 160, (1 - b.x1) * 120, (1 - b.x0) * 120 }; buttons_seen(k, q); if (k == 0x0a82e8f0 && buttons_marks_hidden()) return 0; }
+    if (!single) return 1;
+    int menu = k && IN(menus, k), over = COUNT(course) >= 2 || touch.course, onmap = COUNT(map) >= 2 || touch.map;
+    if (there && b.x0 <= -.97f && b.x1 >= .97f && b.y0 <= -.97f && b.y1 >= .97f) return 0;       // its backdrop
+    if (menu && !any) { any = 1; if (over || onmap) *restart = 1; return 1; }                     // a menu over a course: what it lies on goes
+    if (!over && !onmap) return 1;
+    if (onmap && there && b.x1 < -.8f && !menu) return 0;                                         // "Return to HOME Menu"
+    if (any) return menu || !there || b.x0 < .6f;                                                 // the course's own bar over a menu
+    if (onmap) return 1;
+    if (!there) return 0;
+    float cx = (b.x0 + b.x1) * .5f, cy = (b.y0 + b.y1) * .5f; int g = -1;
+    if (cx > .6f) g = b.y1 - b.y0 > 1.2f ? -1 : cy > .4f ? HUD_NAME : cy < -.3f ? HUD_LIVES : HUD_MEDALS; else if (b.x0 >= -.8f && b.x1 <= .6f && b.y0 >= -.5f && b.y1 <= .5f) g = HUD_ITEM;
+    if (g < 0) return 0;
+    float *q = box[g]; q[0] = fminf(q[0], b.x0); q[1] = fmaxf(q[1], b.x1); q[2] = fminf(q[2], b.y0); q[3] = fmaxf(q[3], b.y1); return 1;
+}
+void touch_end(void) {
+    int map_was = touch.map; buttons_seen_end();
+    touch.menu = COUNT(guide) < 2 && COUNT(menus) > 0; touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; memcpy(touch.box, box, sizeof box);
+    if (touch.menu || !touch.map) map_open = 0;
+    touch.kind = touch.menu || (touch.map && map_open) ? SCREEN_MENU : touch.course ? SCREEN_HUD : SCREEN_NONE; frame++; nkeys = 0; if (touch.map && !map_was) mods_map();
+}
