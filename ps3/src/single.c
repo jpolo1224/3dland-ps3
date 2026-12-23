@@ -137,7 +137,7 @@ int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *r
 // A question over the guide to the buttons (the first start asks one) has at least three of a menu's pieces
 void touch_end(void) {
     int map_was = touch.map; buttons_seen_end();
-    touch.menu = COUNT(menus) >= (COUNT(guide) < 2 ? 1 : 3); touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; memcpy(touch.box, box, sizeof box);
+    touch.menu = COUNT(menus) >= (COUNT(guide) < 2 ? 1 : 3); touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; touch.no_item = in(had, nhad, 0xb5e36914); memcpy(touch.box, box, sizeof box);
     if (touch.menu || !touch.map) map_open = 0;
     touch.kind = touch.menu || (touch.map && map_open) ? SCREEN_MENU : touch.course ? SCREEN_HUD : SCREEN_NONE; frame++; nkeys = 0; if (touch.map && !map_was) mods_map();
 }

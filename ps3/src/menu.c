@@ -83,6 +83,10 @@ int menu_paint(int *n) {
         place(b, o); if (kind == 2) put(o[0], o[2], o[1] - o[0], o[3] - o[2], 2, FONT_RING, 64, 64, 0xffffd23f);
         else { box(o[0] - 4, o[2] - 4, o[1] - o[0] + 8, 4, 0xffffd23f); box(o[0] - 4, o[3], o[1] - o[0] + 8, 4, 0xffffd23f); box(o[0] - 4, o[2], 4, o[3] - o[2], 0xffffd23f); box(o[1], o[2], 4, o[3] - o[2], 0xffffd23f); }
     }
+    if (!menu_open && hud_on && set[S_HUD_ITEM] && touch.course && !touch.no_item) {      // the stocked item's button, by the item
+        float h = .872f * set[S_HUD_SIZE], w = wide("Select", 20); int at = set[S_HUD_ITEM]; float x = at == 2 ? 6 + h / 2 : at == 3 ? 1274 - h / 2 : 640, y = at == 1 ? h + 10 : 720 - 6 - h - 32; if (x < w / 2 + 16) x = w / 2 + 16; if (x > 1264 - w / 2) x = 1264 - w / 2;
+        box(x - w / 2 - 10, y, w + 20, 28, 0x90000000); middle(x, y + 2, 20, "Select", 0xffffffff);
+    }
     if (!menu_open) {
         float y = 620; const char *who; for (int p = 0; p < 2; p++) { int s = mods_bubble(p, &who); if (!s) continue; char t[80]; snprintf(t, sizeof t, s == 2 ? "%s: jump to come back" : "%s floats along", who); note(y, t); y -= 48; }
         if (mods_playing() && !buttons_second()) note(y, "Player 2: turn on a second controller"); else if (hint_until >= 6 && hint_until < 14 && !mods_playing()) note(y, "Select + Start: options");

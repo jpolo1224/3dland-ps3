@@ -3,8 +3,8 @@
 #include <stdint.h>
 enum { SCREEN_NONE, SCREEN_HUD, SCREEN_MENU };                      // the touch screen's part in the picture
 enum { HUD_ITEM, HUD_NAME, HUD_MEDALS, HUD_LIVES, HUD_PIECES };
-typedef struct { int kind, course, map, menu; float box[HUD_PIECES][4]; } Touch;    // a frame of it; boxes x0 x1 y0 y1, x1 <= x0: none
-extern int single, map_open; extern Touch touch;                    // set by the player, by input.c, by touch_end
+typedef struct { int kind, course, map, menu, no_item; float box[HUD_PIECES][4]; } Touch;    // a frame of it; boxes x0 x1 y0 y1, x1 <= x0: none
+extern int single, map_open, hud_on /* the course's pieces are on the television */; extern Touch touch;                    // set by the player, by input.c, by touch_end
 // a draw of 3D's screen (count vertices, ids 0: in a row from first): 0 left out; fix: the rows that place it (RSX x, y from the 3DS's clip space)
 int top_draw(const uint32_t *ids, uint32_t first, uint32_t count, int sent, float fix[2][4]);
 void touch_begin(void);                                             // its first draw comes
