@@ -330,6 +330,16 @@ void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
     u32 row = (in - s->addr) / (s->w * 4); rsx_room(); set_target(p->offset, p->pitch, p->offset, p->pitch, p->pw, p->ph); target_set = 0;
     if (s->turned) quad(s, row * SCALE, 0, h * down * SCALE, w * across * SCALE, across > 1, 0, 0, p->pw, p->ph, p->pw, p->ph); else quad(s, 0, row * SCALE, w * across * SCALE, h * down * SCALE, across > 1, 0, 0, p->pw, p->ph, p->pw, p->ph);
 }
+// What never changes. Showing a frame puts the RSX's registers back to the system's defaults, so nothing sent before it
+// counts any more (programs and their numbers stay).
+static void fixed_state(void) {
+    rsx_room(); memset(known, 0, sizeof known); target_set = 0;
+    state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF); for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);
+    for (int i = 0; i < 8; i++) { rsx_cmd(NV40TCL_VIEWPORT_CLIP_HORIZ(i), 2); rsx_word(4095u << 16); rsx_word(4095u << 16); }
+    rsx_cmd(NV40TCL_DEPTH_RANGE, 2); rsx_word(fbits(0)); rsx_word(fbits(1)); state(NV40TCL_SHADE_MODEL, 0x1D01); state(NV40TCL_MRT_COLOR_MASK, 0); state(NV40TCL_ALPHA_TEST_ENABLE, 0); state(NV40TCL_STENCIL_BACK_ENABLE, 0); state(NV40TCL_STENCIL_FRONT_ENABLE, 0);
+    state(NV40TCL_DITHER_ENABLE, 0); state(NV40TCL_TWO_SIDE_LIGHT_EN, 0); state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0); state(NV40TCL_CLIP_PLANE_ENABLE, 0); state(NV40TCL_FRONT_FACE, 0x900);
+    for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), 2);
+}
 static u32 last_top, last_bottom;
 void gpu_show(u32 top, u32 bottom) {
     if (!ready) return;
@@ -340,18 +350,13 @@ void gpu_show(u32 top, u32 bottom) {
     int tw = W * 7 / 10, th = tw * 240 / 400, bw = W - tw, bh = bw * 240 / 320; if (th > (int)H) { th = H; tw = th * 400 / 240; }
     if (a) quad(a, 0, 0, a->pw, a->ph, 1, 0, (H - th) / 2, tw, th, W, H);
     if (b) quad(b, 0, 0, b->pw, b->ph, 1, tw, (H + th) / 2 - bh, bw, bh, W, H);
-    rsx_show(); shows++; free_old();
+    rsx_show(); fixed_state(); shows++; free_old();
 }
 void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown (%08x %08x), %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, last_top, last_bottom, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
     vp_copy(&building_vp); take_vp(&copy_vp, &building_vp); fp_copy(&building_fp); take_fp(&copy_fp, &building_fp);
-    state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF); for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);
-    for (int i = 0; i < 8; i++) { rsx_cmd(NV40TCL_VIEWPORT_CLIP_HORIZ(i), 2); rsx_word(4095u << 16); rsx_word(4095u << 16); }
-    rsx_cmd(NV40TCL_DEPTH_RANGE, 2); rsx_word(fbits(0)); rsx_word(fbits(1)); state(NV40TCL_SHADE_MODEL, 0x1D01); state(NV40TCL_MRT_COLOR_MASK, 0); state(NV40TCL_ALPHA_TEST_ENABLE, 0); state(NV40TCL_STENCIL_BACK_ENABLE, 0);
-    state(NV40TCL_DITHER_ENABLE, 0); state(NV40TCL_TWO_SIDE_LIGHT_EN, 0); state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0); state(NV40TCL_CLIP_PLANE_ENABLE, 0); state(NV40TCL_FRONT_FACE, 0x900);
-    for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), 2);
-    ready = 1;
+    fixed_state(); ready = 1;
 }
 void gpu_copy(u32 in, u32 out, u32 size, u32 ig, u32 og) {
     if (new_one(in, out, size, ig, og)) k_log("copy %08x -> %08x %x bytes %08x %08x", in, out, size, ig, og);
