@@ -5,6 +5,7 @@
 #include <ppu-lv2.h>
 #include <sys/systime.h>
 #include <rsx/rsx.h>
+#include <rsx/nv40.h>
 #include <sysutil/video.h>
 enum { LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255 };
 uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn = 1;

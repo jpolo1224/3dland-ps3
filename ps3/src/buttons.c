@@ -5,7 +5,6 @@
 #include "buttons.h"
 #include "menu.h"
 #include <math.h>
-#include <sys/mutex.h>
 enum { A = 1, B = 2, SELECT = 4, L_ = 0x200, R_ = 0x100, RIGHT = 0x10000010, LEFT = 0x20000020, UP = 0x40000040 }; static const u32 DOWN = 0x80000080u;
 enum { MARKS = 0x0a82e8f0, NOTEBOOK = 0x760e3712, COPY = 0x30d31362, ERASE = 0x7e51bbde, BUTTON = 0x4f79fdd0, TOUCHES = 120000 }; static const u32 TRACK = 0x92fff6da, MARIO = 0xb912b655, TAB_ON = 0xd29bd3ff, LUIGI = 0x0c300b4f;
 typedef struct { u32 key; float b[4]; } Seen;

@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <ppu-lv2.h>
 #include <rsx/rsx.h>
+#include <rsx/nv40.h>
 #include <sys/process.h>
 #include <sysutil/msg.h>
 #include <sysutil/sysutil.h>

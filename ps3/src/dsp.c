@@ -50,7 +50,7 @@ static int start(Voice *s, int on) {               // the next buffer of its que
     s->s1 = s->y1; s->s2 = s->y2; s->block = -1; s->next = 0;
     int p0 = s->a[0], p1 = s->a[1]; s->at = (int)s->pos; fetch(s, s->at, s->a); s->b[0] = on ? p0 : s->a[0]; s->b[1] = on ? p1 : s->a[1]; return 1;
 }
-static void settings(Voice *s, u32 c, u32 coef) {
+static void voice_set(Voice *s, u32 c, u32 coef) {
     u32 d = rd32(c); if (!d) return;
     if (d & 1u << 29) { memset(s, 0, sizeof *s); s->rate = 1.f; s->stereo = 1; }
     if (d & 1u << 4) s->nq = 0;
@@ -94,7 +94,7 @@ static void tick(float out[160][2]) {
     if (d & 1u << 8) aux[0] = rd16(dc + 0x28) != 0; if (d & 1u << 9) aux[1] = rd16(dc + 0x2A) != 0; wr32(dc, 0);
     for (int i = 0; i < VOICES; i++) {
         Voice *s = &voices[i]; if (!s->rate) s->rate = 1.f;
-        settings(s, in + 0x3D24 + 192 * i, in + 0x4F24 + 32 * i);
+        voice_set(s, in + 0x3D24 + 192 * i, in + 0x4F24 + 32 * i);
         if (s->enabled) voice(s); else for (int m = 0; m < 3; m++) { s->ramp[m] = 0; memcpy(s->from[m], s->gain[m], 16); }
         u32 st = to + 0x0D00 + 12 * i; wr32(st, (u32)s->sync << 16 | (u32)(s->changed != 0) << 8 | (s->enabled != 0)); if (tell) s->changed = 0;
         wr32(st + 4, s->pos << 16 | s->pos >> 16); wr32(st + 8, (u32)s->last << 16 | s->id);
