@@ -10,4 +10,6 @@ one() { o=$O/$(basename "$1").o
   && echo "OK $1" || echo "FAIL $1"; grep -E "error|Error|warning: (impl|unini|incomp|pass|assign)" "$o.err" | head -8; }
 export -f one
 ls ps3/src/*.c ps3/src/*.S | xargs -P "$(nproc)" -I{} bash -c 'one {}' | tee build/result
+# the toolkit's system calls are inline functions: one left as a call would only show at the link
+$PS3DEV/ppu/bin/ppu-nm -A "$O"/*.o | grep -E ' U sysLv2' && { echo "FAIL a system call was not inlined"; exit 1; }
 ! grep -q ^FAIL build/result

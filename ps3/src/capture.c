@@ -4,10 +4,12 @@
 #include "pica.h"
 #include <stdio.h>
 // the toolkit's file calls exist only where they are inlined
-#define inline inline __attribute__((always_inline))
+#define inline __inline __attribute__((always_inline))
+#define __inline__ __inline __attribute__((always_inline))
 #include <ppu-lv2.h>
 #include <lv2/sysfs.h>
 #undef inline
+#undef __inline__
 #include <sys/systime.h>
 int cap_want; static s32 f = -1; static u32 since, count;
 static void put(const void *p, u32 n) { u64 w; for (const u8 *b = p; n;) { u32 k = n > 0x100000 ? 0x100000 : n; if (sysLv2FsWrite(f, b, k, &w) || w != k) { k_log("the capture can't be written"); break; } b += k; n -= k; } }
