@@ -36,6 +36,7 @@ void g_copy(u32 to, u32 from, u32 n);      // the 3DS's memory to itself
 #define VA_CONFIG      0x1FF80000u
 #define VA_SHARED      0x1FF81000u
 #define VA_TLS         0x1FF82000u         // 0x200 for each thread
+#define VA_SHARED_END  0x10100000u         // from 0x10000000: blocks the game places by itself (tools/link_script.py)
 #define VA_SHMEM       0x1FF86000u         // blocks the services share with the game when it names no address
 #define VA_TOP         0x1FF90000u
 extern u32 g_linear_size;

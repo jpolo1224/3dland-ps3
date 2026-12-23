@@ -66,8 +66,8 @@ static void apt_handle(struct KThread *t, u32 *cmd, KObject *s) {
     case 0x09: { u32 a = cmd[1]; cmd[0] = HDR(9, 2, 0); cmd[1] = RES_OK; cmd[2] = a == 0x300 || (a >= 0x401 && a <= 0x409); return; }
     case 0x0B: case 0x4B: cmd[0] = HDR(id, 2, 0); cmd[1] = RES_OK; cmd[2] = 0; return;
     case 0x0C: {
-        u32 dst = cmd[2], sig = cmd[3]; plain(cmd);
-        if (dst >= 0x401 && dst <= 0x409 && sig == 2) { static u32 mem; if (!mem) { KObject *m = k_alloc(KO_SHMEM); m->size = 0x8000; mem = k_new_handle(m); } apt_give(t, 3, dst, 0, mem); }
+        u32 dst = cmd[2], sig = cmd[3], need = cmd[4] >= 4 && cmd[8] ? rd32(cmd[8]) : 0; plain(cmd);   // the block has to hold the copy of the screens
+        if (dst >= 0x401 && dst <= 0x409 && sig == 2) { static u32 mem; if (!mem) { KObject *m = k_alloc(KO_SHMEM); m->size = need > 0x8000 && need <= 0xF0000 ? need : 0x8000; k_log("applet %x: a block of %x bytes (%x asked)", dst, m->size, need); mem = k_new_handle(m); } apt_give(t, 3, dst, 0, mem); }
         return;
     }
     case 0x1E: { u32 a = cmd[1]; plain(cmd); k_log("applet %x: opened and closed", a); apt_give(t, 0xA, a, a == 0x402 ? mii_answer(apt.data) : 0, 0); return; }

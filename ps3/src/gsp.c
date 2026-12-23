@@ -110,6 +110,10 @@ void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {
         for (int k = 0; k < 2; k++) if (off >= 0x400400u + 0x100 * k && off < 0x400500u + 0x100 * k) { u32 *b = lcd + 0x40 * k, pa = b[0x78 / 4] & 1 ? b[0x6C / 4] : b[0x68 / 4]; if (pa) screens[k] = (Screen){ pa_to_va(pa), b[0x90 / 4], b[0x70 / 4] & 7 }; }
         cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; return;
     }
+    case 0x18:                                              // both screens, for a copy of them behind a system window (no second eye)
+        cmd[0] = HDR(id, 9, 0); cmd[1] = RES_OK;
+        for (int k = 0; k < 2; k++) { cmd[2 + 4 * k] = cmd[3 + 4 * k] = screens[k].addr; cmd[4 + 4 * k] = screens[k].format; cmd[5 + 4 * k] = screens[k].stride; }
+        k_log("the screens are copied: %08x %08x", cmd[2], cmd[6]); return;
     case 0x04: { u32 off = cmd[1], size = cmd[2], to = cmd[0x41]; for (u32 i = 0; to && i + 4 <= size; i += 4) wr32(to + i, off + i >= 0x400400 && off + i < 0x400600 ? lcd[(off + i - 0x400400) / 4] : 0); cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; return; }
     case 0x05: { int k = cmd[1] & 1; screens[k] = (Screen){ cmd[3], cmd[5], cmd[6] & 7 }; cmd[0] = HDR(5, 1, 0); cmd[1] = RES_OK; return; }
     case 0x0C: lock(); asked = 1; sysLwCondSignal(&work); unlock(); cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; return;
@@ -118,7 +122,7 @@ void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {
         int i = nthreads < QUEUES ? nthreads : QUEUES - 1; events[i] = k_keep(k_obj(t, cmd[3])); nthreads = i + 1;
         cmd[0] = HDR(id, 2, 2); cmd[1] = first ? 0x2A07 : RES_OK; cmd[2] = i; cmd[3] = 0x04000000; cmd[4] = k_new_handle(shared); return;
     }
-    case 0x08: case 0x09: case 0x0B: case 0x10: case 0x14: case 0x16: case 0x17: case 0x18: case 0x19: case 0x1A: case 0x1E: case 0x1F: cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; return;
+    case 0x08: case 0x09: case 0x0B: case 0x10: case 0x14: case 0x16: case 0x17: case 0x19: case 0x1A: case 0x1E: case 0x1F: cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; return;
     default: k_log("gsp::Gpu: request %08x is answered with nothing", cmd[0]); cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK;
     }
 }
