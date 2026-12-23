@@ -298,25 +298,11 @@ static void play(int middle) {
     }
 }
 static void empty(void) { rec.n = rec.from = 0; rec.used = 0; interp_forget(); interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0; }
-// The game may start on the touch screen before it takes the upper screen's picture. The touch screen's draws go straight to
-// the RSX then, while the upper one's stay kept: each has its own idea of what the RSX was told last.
-static struct { u32 value[2048]; u8 known[2048]; u32 used, turn; int target; Surf *c, *z; } upper; static int parted;
-static void part_touch(void) {
-    if (!rec.on || parted) return; parted = 1; memcpy(upper.value, value, sizeof value); memcpy(upper.known, known, sizeof known); upper.used = vp_used; upper.turn = vp_turn; upper.target = target_set; upper.c = colour; upper.z = zeta;
-    forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
-}
-static void part_top(void) {
-    if (!parted) return; parted = 0; memcpy(value, upper.value, sizeof value); memcpy(known, upper.known, sizeof known); memset(sent_known, 0, sizeof sent_known); vp_used = upper.used; vp_turn = upper.turn; target_set = upper.target; colour = upper.c; zeta = upper.z;
-}
-// Why there was no picture between: what the last frames did, a letter each, for the log
-static char did[65]; static int ndid; static void does(char c) { did[ndid++ & 63] = c; }
 static void play_plain(void) {                  // before all of them are there: something has to make room
-    rec.whole = 0; if (!rec.on || rec.from == rec.n) return; does('!'); u32 *here = keeping ? rsx_aside_end() : 0; play(0); rec.from = rec.n; if (here) { rsx_aside(here); return; }
-    empty(); if (!parted) return;
-    parted = 0; rec.on = 0; fixed_state(); if (colour && zeta) { set_target(colour->offset, colour->pitch, zeta->offset, zeta->pitch, colour->pw, colour->ph, colour->samples); target_set = 1; }
+    rec.whole = 0; if (!rec.on || rec.from == rec.n) return; u32 *here = keeping ? rsx_aside_end() : 0; play(0); rec.from = rec.n; if (here) rsx_aside(here); else empty();
 }
 static void start_top(void) {
-    does('T'); next_frame(); part = 0; touching = 0; if (!set[S_FPS60] || rec.on) return; parted = 0;
+    next_frame(); part = 0; touching = 0; if (!set[S_FPS60] || rec.on) return;
     if (!rec.buf) { rec.buf = memalign(16, REC_WORDS * 4); if (!rec.buf || !interp_open()) k_fatal("no memory for 60 pictures a second"); }
     rec.on = rec.whole = 1; rec.n = rec.from = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
 }
@@ -325,11 +311,12 @@ static void draw(int kind) {
     u32 count = kind == 2 ? pica.imm_n : R[0x228]; if (!ready || !count) return;
     if (soon.on) gpu_soon();
     static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
-    if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? TOP : OTHER;
+    if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? touching ? TOUCH : TOP : OTHER;     // the stocked item is drawn on the touch screen as if on the upper one
     if (what == TOP && part == 2) start_top();
     if (what == TOP && part == 1) return;       // the other eye's picture: a television has no use for it
     if (what == TOUCH && !touching) {
-        does('t'); part_touch(); touching = 1; if (!touch_c.mem) { make(&touch_c, 3, 240, 320, 1, 0, 1 << set[S_AA]); make(&touch_z, 4, 240, 320, 1, 1, 1 << set[S_AA]); }
+        if (rec.on) { play_plain(); rec.on = 0; }
+        touching = 1; if (!touch_c.mem) { make(&touch_c, 3, 240, 320, 1, 0, 1 << set[S_AA]); make(&touch_z, 4, 240, 320, 1, 1, 1 << set[S_AA]); }
         touch_begin(); touch_c.clear = touch_z.clear = 1; touch_c.clear_value = single ? 0xFF : 0; touch_z.clear_value = 0xffffff; target_set = 0;
     }
     // the vertices it reads
@@ -342,11 +329,10 @@ static void draw(int kind) {
     float fix[2][4] = { { 0, 1, 0, 0 }, { 1, 0, 0, 0 } };
     if (what == TOP && single && !top_draw(kind == 1 ? ids : 0, first, count, kind == 2, fix)) return;
     if (what == TOUCH) { int there = touch_draw(kind == 1 ? ids : 0, first, count, kind == 2, &restart); if (restart) { touch_c.clear = touch_z.clear = 1; } if (!there) return; }
-    if (what == TOUCH) part_touch(); else part_top();
     draws++; rsx_room();
     int keep = rec.on && what != TOUCH; Kept *k = 0; IDraw *id = 0;
     u32 most = count * 2 + 32768 + 25 * 1024 + FP_WORDS * 4; if (kind == 2) most += count * 192; else { for (int l = 0; l < 12; l++) most += n * (R[0x205 + 3 * l] >> 16 & 255) + 256; most += n * 64; }
-    if ((keep || parted) && !rsx_fits(most + (512 << 10))) { does('r'); play_plain(); } else if (keep && rec.n == INTERP_MOST) { does('n'); play_plain(); } else if (keep && rec.used + 8192 > REC_WORDS) { does('w'); play_plain(); }
+    if (keep && (rec.n == INTERP_MOST || rec.used + 8192 > REC_WORDS || !rsx_fits(most + (512 << 10)))) play_plain();
     if (keep) { k = &kept[rec.n]; id = interp_new(); if (!id) keep = 0; }
     if (keep) { rsx_aside(rec.buf + rec.used); k->at = rec.used; } keeping = keep;
     if (!bind_target(what)) goto lost;
@@ -430,17 +416,16 @@ void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
     if (new_one(in, out, id, od, flags)) k_log("transfer %08x (%ux%u) -> %08x (%ux%u) %08x", in, id & 0xffff, id >> 16, out, od & 0xffff, od >> 16, flags);
     Surf *s = inside(in); u32 w = od & 0xffff, h = od >> 16; if (touching && w == 240 && h == 320) s = &touch_c; if (!ready || !s || !w || !h) return;
     int across = flags >> 24 & 3 ? 2 : 1, down = (flags >> 24 & 3) == 2 ? 2 : 1, touch_one = 0; w /= across; h /= down; u32 row = s == &touch_c ? 0 : (in - s->addr) / (s->w * 4);
-    if (s == &touch_c) { does('c'); touch_end(); touching = 0; part = rec.on ? 0 : 2; touch_one = 1; part_touch(); }
+    if (s == &touch_c) { touch_end(); touching = 0; part = 2; touch_one = 1; }
     else if (s->turned && s->h == 400 && w == 240) {
-        if (h == 400) does(part == 1 ? 'b' : 'a'); if (h == 400 && part == 1) { part = 2; return; }                                    // the other eye's
+        if (h == 400 && part == 1) { part = 2; return; }                                    // the other eye's
     }
     int i = 0; while (i < npics && pics[i].addr != out) i++;
     if (i == npics) { if (npics == 16) { play_plain(); rsx_finish(); for (int k = 0; k < npics; k++) { rsx_free(pics[k].mem); if (mids[k].mem) rsx_free(mids[k].mem); } memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); npics = i = 0; } npics++; }
     Surf *p = picture(pics, i, out, w, h, s->turned); float x = s->turned ? row * s->fx : 0, y = s->turned ? 0 : row * s->fy, sw = s->turned ? h * down * s->fx : w * across * s->fx, sh = s->turned ? w * across * s->fy : h * down * s->fy; mids[i].ready = 0;
     int top = s->turned && h == 400 && !touch_one;
-    if (rec.on && !top && !touch_one) play_plain();
-    else if (rec.on && top) {           // all of the upper screen's draws are there
-        parted = 0;
+    if (rec.on && !top) play_plain();
+    else if (rec.on) {                  // all of the upper screen's draws are there
         int two = interp_match() && rec.whole && top && rec.n, n = rec.n; rec.on = 0; if (!rec.whole) interp_forget();
         if (two) { play(1); take(s, picture(mids, i, out, w, h, 1), x, y, sw, sh, across > 1); mids[i].ready = 1; between++; }
         rec.n = n; play(0); rec.n = 0; rec.used = 0; vp_turn = ++vp_turns; vp_used = 0; forget(); fixed_state();
@@ -503,13 +488,13 @@ static void compose(u32 top_at, u32 bottom_at, int middle) {
 static Surf *const lone[] = { &touch_c, &touch_z };
 static void settle(void) {                      // what the player set since
     int l = set[S_LINES] ? 1080 : 720; if (lines == l && smooth_edges == set[S_AA] && two == set[S_TWO_SCREENS]) return; if (menu_open) return;     // the game waits behind the options and could not fill new pictures
-    play_plain(); rec.on = 0; parted = 0; rec.n = 0; rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); for (int i = 0; i < npics; i++) { rsx_free(pics[i].mem); if (mids[i].mem) rsx_free(mids[i].mem); }
+    play_plain(); rec.on = 0; rec.n = 0; rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); for (int i = 0; i < npics; i++) { rsx_free(pics[i].mem); if (mids[i].mem) rsx_free(mids[i].mem); }
     for (int i = 0; i < 2; i++) if (lone[i]->mem) { rsx_free(lone[i]->mem); lone[i]->mem = 0; }
     memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); nsurfs = npics = 0; colour = zeta = 0; target_set = 0; interp_forget(); part = 2; touching = 0;
     if (lines != l) rsx_mode(l); lines = l; smooth_edges = set[S_AA]; two = set[S_TWO_SCREENS]; single = !two; fixed_state();
 }
 static void aside(void (*fn)(void)) {           // the television's picture is put together while the next frame's draws are kept
-    static struct { u32 value[2048]; u8 known[2048]; } b; int on = rec.on && !parted; u32 used = vp_used, turn = vp_turn; int t = target_set; Surf *c = colour, *z = zeta;
+    static struct { u32 value[2048]; u8 known[2048]; } b; int on = rec.on; u32 used = vp_used, turn = vp_turn; int t = target_set; Surf *c = colour, *z = zeta;
     if (on) { memcpy(b.value, value, sizeof value); memcpy(b.known, known, sizeof known); forget(); vp_turn = ++vp_turns; vp_used = 0; }
     fn(); if (!on || !rec.on) return;
     memcpy(value, b.value, sizeof value); memcpy(known, b.known, sizeof known); vp_used = used; vp_turn = turn; target_set = t; colour = c; zeta = z;
@@ -517,11 +502,9 @@ static void aside(void (*fn)(void)) {           // the television's picture is p
 static void show_soon(void) { compose(soon.top, soon.bottom, 0); }
 static void show_now(void) { int m = 0; for (int i = 0; i < npics; i++) m |= pics[i].addr == last_top && mids[i].ready; compose(last_top, last_bottom, 1); soon.on = m; soon.top = last_top; soon.bottom = last_bottom; }
 static void gpu_soon(void) { if (rsx_flipping()) return; soon.on = 0; aside(show_soon); }
-void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; settle(); if (rec.on) { play_plain(); rec.on = 0; parted = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
+void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; settle(); if (rec.on) { play_plain(); rec.on = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
 int gpu_waits(void) { if (ready && soon.on) gpu_soon(); return soon.on; }
-void gpu_show(u32 top, u32 bottom) { if (!ready) return; settle(); does('S'); static int stuck; static u32 between_was; static int without;
-    if (between != between_was || !set[S_FPS60]) without = 0; else if (++without == 90) { char s[65]; for (int i = 0; i < 64; i++) s[i] = did[(ndid + i) & 63] ? did[(ndid + i) & 63] : ' '; s[64] = 0; k_log("no pictures between for 90 frames: %s", s); }
-    between_was = between; if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
+void gpu_show(u32 top, u32 bottom) { if (!ready) return; settle(); static int stuck, held; if (!touching) held = 0; else if (++held > 3) { touching = held = 0; part = 2; } if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
 void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); hd_status(); }
 u32 gpu_shows(void) { return shows; }
 void gpu_init(void) {

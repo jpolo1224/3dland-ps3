@@ -118,6 +118,10 @@ void touch_begin(void) { buttons_seen_begin(); nhad = any = nkeys = 0; for (int 
 int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
     uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
     Box b; int there = shade_all(ids, first, n, sent, &b) && b.front;
+    if (there) {        // not all of it is drawn with the touch screen's own view
+        float vw = pica_f24(R[0x41]), vh = pica_f24(R[0x43]); int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
+        if (vw != 120 || vh != 160 || vx || vy) { b.x0 = ((b.x0 + 1) * vw + vx) / 120 - 1; b.x1 = ((b.x1 + 1) * vw + vx) / 120 - 1; b.y0 = ((b.y0 + 1) * vh + vy) / 160 - 1; b.y1 = ((b.y1 + 1) * vh + vy) / 160 - 1; }
+    }
     if (there && k) { const float q[4] = { (1 - b.y1) * 160, (1 - b.y0) * 160, (1 - b.x1) * 120, (1 - b.x0) * 120 }; buttons_seen(k, q); if (k == 0x0a82e8f0 && buttons_marks_hidden()) return 0; }
     if (!single) return 1;
     int menu = k && IN(menus, k), over = COUNT(course) >= 2 || touch.course, onmap = COUNT(map) >= 2 || touch.map;
