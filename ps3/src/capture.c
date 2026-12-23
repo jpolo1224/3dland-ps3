@@ -2,6 +2,7 @@
 // the memory, and every command until two pictures later. tools/ reads it on the Mac.
 #include "g3.h"
 #include "pica.h"
+#include <stdio.h>
 #include <lv2/sysfs.h>
 #include <sys/systime.h>
 int cap_want; static s32 f = -1; static u32 since, count;
