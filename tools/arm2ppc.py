@@ -14,6 +14,7 @@ USES = [{Z}, {Z}, {C}, {C}, {N}, {N}, {V}, {V}, {H}, {H}, {S}, {S}, {S}, {S}, se
 # the branch taken when the condition does NOT hold / holds: (bo-true?, cr bit)
 BIT = [(1, 26), (0, 26), (0, 28), (1, 28), (1, 20), (0, 20), (1, 21), (0, 21), (1, 29), (0, 29), (0, 24), (1, 24), (1, 25), (0, 25)]
 NATIVE_CTX_S, CTX_PC = 96, 60
+HOOKS = {0x289464, 0x1fb0c8, 0x1fb0d0, 0x1fb0f8}   # where ps3/src/kernel.c's k_hook is asked before the instruction runs
 b = lambda w, hi, lo: w >> lo & (1 << hi - lo + 1) - 1
 s16 = lambda v: (v & 0xFFFF ^ 0x8000) - 0x8000
 ror = lambda v, n: (v >> n | v << 32 - n) & 0xFFFFFFFF if n else v
@@ -565,13 +566,14 @@ class Fn:
         if only: return
         targets = {t for a in I for t in succ[a] if t != a + 4 or R.insns[a]['kind'] == 'table_add'} | {R.entry} | s.hand
         targets |= {t for a in I for t in s.an.cases.get(a, ())}
-        calls = any(R.insns[a]['kind'] in ('call', 'icall', 'svc') or W[a] >> 24 & 15 == 11 or s.byhand(a) for a in I)
+        calls = any(a in HOOKS or R.insns[a]['kind'] in ('call', 'icall', 'svc') or W[a] >> 24 & 15 == 11 or s.byhand(a) for a in I)
         for attempt in range(2):
             R.frame = calls or attempt; s.o = []; s.dirty = set(); s.tab = []; s.fall.clear()
             if s.body(I, W, out, targets) or R.frame: break
-        name = s.names[R.entry]; head = [f'.globl {name}', f'{name}:'] + (['mflr 0', 'std 0,16(1)', 'stdu 1,-112(1)'] if R.frame else [])
+        name = s.names[R.entry]; head = [f'.globl {name}', f'.long {R.entry}', f'{name}:'] + (['mflr 0', 'std 0,16(1)', 'stdu 1,-112(1)'] if R.frame else [])
         if I[0] != R.entry: head.append(f'b .L{R.entry:x}_{R.entry:x}')
         tail = []
+        s.cases = [f'.L{R.entry:x}_{x:x}' for x in sorted({x for l, t in s.tab for x in t if x is not None})]
         for l, t in s.tab: tail += [f'{l}:'] + [f'.long {f".L{R.entry:x}_{x:x}" if x is not None else "arm_bad_case"}' for x in t]
         return head + s.o + tail
     def body(s, I, W, out, targets):
@@ -582,6 +584,7 @@ class Fn:
         for k, a in enumerate(I):
             w = W[a]; s.pc = a; c = w >> 28; rec = s.reg.insns[a]
             if a in targets: close(); s.flush(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
+            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook')
             if skip and c != cond: close()
             plain_b = b(w, 27, 24) == 10 and c < 14; t = a + 8 + ((w & 0xFFFFFF ^ 0x800000) - 0x800000) * 4 if plain_b else 0
             if plain_b and t == a + 4 and s.inside(t): pass
@@ -638,18 +641,25 @@ def main():
     for j in range(jobs):
         p = os.fork()
         if p: pids.append(p); continue
-        fall, flags, seen = collections.Counter(), [], set()
+        fall, flags, cases = collections.Counter(), [], []
         with open(outd / f'game{j}.s', 'w') as f, open(outd / f'game{j}.list', 'w') as g:
-            f.write('.text\n.align 4\n')
+            f.write('.text\n.align 4\n' + ('.globl game_code_start\ngame_code_start:\n' if j == 0 else ''))
             for e in E[len(E) * j // jobs:len(E) * (j + 1) // jobs]:
-                fn = Fn(an, generate.build_region(an, e, False), names, ext, ret.get(e, set())); f.write('\n'.join(fn.run()) + '\n'); fall += fn.fall
+                fn = Fn(an, generate.build_region(an, e, False), names, ext, ret.get(e, set())); f.write('\n'.join(fn.run()) + '\n'); fall += fn.fall; cases += fn.cases
                 g.write(f'{e:x} ' + ' '.join(f'{a:x}' for a in sorted(fn.reg.insns)) + '\n')
                 if fn.livein: flags.append(('entry', f'{e:x}', ''.join(sorted(fn.livein))))
                 flags += [('call', f'{a:x}', ''.join(sorted(l))) for a, l in fn.after]
+            f.write('.globl game_code_end\ngame_code_end:\n' if j == jobs - 1 else '')
+            f.write('.section .rodata.game_cases,"a"\n.align 3\n' + ''.join(f'.long {c},0\n' for c in cases))
         json.dump([fall.most_common(), flags], open(outd / f'game{j}.json', 'w')); os._exit(0)
     bad = [p for p in pids if os.waitpid(p, 0)[1]]
     if bad: sys.exit('a part failed')
     fall, flags = collections.Counter(), []
     for j in range(jobs): a, c = json.load(open(outd / f'game{j}.json')); fall += collections.Counter(dict(a)); flags += c
+    # the functions by address, for the runtime and for an emulator's compiler; the sum it knows the right version by
+    h = 0
+    for (w,) in struct.iter_unpack('<I', code[:0x2A2000]): h = ((h << 5 | h >> 27) & 0xFFFFFFFF) ^ w
+    (outd / 'tables.s').write_text('.section .rodata.game_functions,"a"\n.align 3\n.globl game_functions\ngame_functions:\n' + ''.join(f'.long F_{e:x},0\n' for e in E)
+        + f'.section .rodata,"a"\n.align 3\n.globl game_function_count\ngame_function_count: .long {len(E)}\n.globl game_code_sum\ngame_code_sum: .long {h}\n.globl arm_consts\n.align 3\narm_consts: .long 0,0\n')
     print(len(E), 'functions; left to the interpreter:', sum(fall.values()), fall.most_common(25)); print('functions that take flags:', len(ext), 'that return them:', {hex(k) if k else k: ''.join(sorted(v)) for k, v in ret.items()})
 if __name__ == '__main__': main()

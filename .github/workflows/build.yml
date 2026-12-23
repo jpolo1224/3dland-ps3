@@ -1,0 +1,24 @@
+name: build
+# Our own code as PS3 objects. The game's code is not here and is never sent here.
+on:
+  push:
+    paths: ['ps3/**', 'tools/build.sh', '.github/workflows/build.yml']
+  workflow_dispatch:
+concurrency: {group: build, cancel-in-progress: true}
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 3DNewLand's source
+        run: |
+          (command -v git || (apt-get update -qq && apt-get install -y -qq git)) 2>&1 | tail -1
+          git config --global --add safe.directory '*'
+          git init -q ext/3DNewLand && cd ext/3DNewLand
+          git fetch -q --depth 1 https://github.com/gminustwo/3DNewLand ca0a2e116b30a2fce93981de2632763324393860 && git checkout -q FETCH_HEAD
+      - name: Compile
+        shell: bash
+        run: bash tools/build.sh && tar czf objs.tgz -C build/o $(cd build/o && ls *.o)
+      - uses: actions/upload-artifact@v4
+        with: {name: objs, path: objs.tgz, retention-days: 5}

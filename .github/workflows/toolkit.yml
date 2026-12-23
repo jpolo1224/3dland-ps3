@@ -1,0 +1,19 @@
+name: toolkit
+# The PS3 toolkit's libraries, for the link on the builder's own computer.
+on:
+  workflow_dispatch:
+jobs:
+  toolkit:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - name: The toolkit's libraries, for the link on the builder's computer
+        shell: bash
+        run: |
+          g=$PS3DEV/ppu/bin/ppu-g++; echo 'int main(){return 0;}' > a.cpp; $g -mcpu=cell -v a.cpp -o a.elf -Wl,--verbose > link.txt 2>&1 || true
+          mkdir lib; for f in crt1.o crti.o crtn.o crtbegin.o crtend.o ecrti.o ecrtn.o lv2-crt0.o lv2-crti.o lv2-crtn.o lv2-sprx.o lv2.ld libgcc.a libstdc++.a libsupc++.a libc.a libm.a libsysbase.a librt.a; do q=$($g -mcpu=cell -print-file-name=$f); [ -f "$q" ] && cp "$q" lib/; done
+          find $PSL1GHT/ppu/lib $PS3DEV/portlibs/ppu/lib $PS3DEV/ppu -name '*.a' -path '*lib*' | sort > all.txt
+          for l in rsx gcm_sys io audio net netctl sysmodule sysutil sysfs lv2 rt z; do f=$(find $PSL1GHT/ppu/lib $PS3DEV/portlibs/ppu/lib $PS3DEV/ppu/ppu/lib -name "lib$l.a" 2>/dev/null | head -1); [ -n "$f" ] && cp "$f" lib/; done
+          ls -l lib; tar czf toolkit.tgz lib link.txt all.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: toolkit, path: toolkit.tgz, retention-days: 5}

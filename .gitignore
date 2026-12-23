@@ -9,3 +9,6 @@ build/
 *.elf
 .DS_Store
 __pycache__/
+/tools-local/
+/user/
+/pwr_*.bin
