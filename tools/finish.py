@@ -38,7 +38,7 @@ def where(v):
         if s[1] == 1 and s[2] <= v < s[2] + s[4]: return s[3] + v - s[2]
     sys.exit('address not in the file')
 n = u('I', where(find['game_function_count']))[0]; cases = (find['game_cases_end'] - find['game_cases']) // 8
-for at, k in ((where(find['game_functions']), n), (where(find['game_cases']), cases)):
-    for i in range(k): struct.pack_into('>I', f, at + 8 * i + 4, toc)
+for start, k in ((where(find['game_functions']), n), (where(find['game_cases']), cases)):
+    for i in range(k): struct.pack_into('>I', f, start + 8 * i + 4, toc)
 open(out, 'wb').write(f)
 print(f'{len(at)} libraries, {opd[4] // 24} functions, {len(tocs)} table(s) of contents, {n} functions and {cases} cases of the game listed; {len(f) / 1e6:.1f} MB')
