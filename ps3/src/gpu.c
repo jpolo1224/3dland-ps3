@@ -487,7 +487,7 @@ static void compose(u32 top_at, u32 bottom_at, int middle) {
 }
 static Surf *const lone[] = { &touch_c, &touch_z };
 static void settle(void) {                      // what the player set since
-    int l = set[S_LINES] ? 1080 : 720; if (lines == l && smooth_edges == set[S_AA] && two == set[S_TWO_SCREENS]) return;
+    int l = set[S_LINES] ? 1080 : 720; if (lines == l && smooth_edges == set[S_AA] && two == set[S_TWO_SCREENS]) return; if (menu_open) return;     // the game waits behind the options and could not fill new pictures
     play_plain(); rec.on = 0; rec.n = 0; rsx_finish(); for (int i = 0; i < nsurfs; i++) rsx_free(surfs[i].mem); for (int i = 0; i < npics; i++) { rsx_free(pics[i].mem); if (mids[i].mem) rsx_free(mids[i].mem); }
     for (int i = 0; i < 2; i++) if (lone[i]->mem) { rsx_free(lone[i]->mem); lone[i]->mem = 0; }
     memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); nsurfs = npics = 0; colour = zeta = 0; target_set = 0; interp_forget(); part = 2; touching = 0;

@@ -20,15 +20,15 @@ static void text(float x, float y, float size, const char *s, u32 c) {      // y
 static void middle(float x, float y, float size, const char *s, u32 c) { text(x - wide(s, size) / 2, y, size, s, c); }
 
 enum { DO_RESUME = 100, DO_STANDARD, DO_RESTART, DO_QUIT, HEAD = 200 };
-typedef struct { const char *name; short rows[14]; const char *note[2]; } Tab;
+typedef struct { const char *name; short rows[16]; const char *note[2]; } Tab;
 static const Tab tabs[] = {
     { "Game", { DO_RESUME, S_VOLUME, S_TWO_SCREENS, DO_STANDARD, DO_RESTART, DO_QUIT, -1 }, { "In a course, Select takes the stocked item. On a world map it opens the list of courses.", 0 } },
     { "Display", { S_LINES, S_FPS60, S_AA, S_SHAPE, S_ZOOM, S_FOG, S_BRIGHT, S_CONTRAST, S_COLOUR, S_SHOW_FPS, DO_STANDARD, -1 }, { 0, 0 } },
     { "HUD", { S_HUD_ITEM, S_HUD_NAME, S_HUD_MEDALS, S_HUD_LIVES, S_HUD_SIZE, S_MENU_SIZE, S_DIM, DO_STANDARD, -1 }, { 0, 0 } },
-    { "Controls", { S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, S_STICK, S_STICK_TURNED, S_DEAD, S_RUMBLE, S_RUMBLE_SIZE, -1 }, { 0, 0 } },
+    { "Controls", { S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, S_STICK, S_STICK_TURNED, S_DEAD, S_RUMBLE, S_RUMBLE_SIZE, DO_STANDARD, -1 }, { 0, 0 } },
     { "Cheats", { S_INVINCIBLE, S_LIVES, S_TIMER, -1 }, { 0, 0 } },
     { "Textures", { S_HD, -1 }, { 0, 0 } },
-    { "Co-op", { S_COOP, -1 }, { "Mario and Luigi play together, each with a controller. It starts with the next course.", "A player who is hit floats in a bubble: jump to come back." } },
+    { "Co-op", { S_COOP, -1 }, { "Mario and Luigi play together, each with a controller. It starts with the next course.", "A player who is lost or left behind floats after the other: jump to come back." } },
 };
 enum { TABS = sizeof tabs / sizeof *tabs };
 static int tab, row, sure, fps, fps_before; static u32 hint_until; static int count(int t) { int n = 0; while (tabs[t].rows[n] >= 0) n++; return n; }
@@ -58,7 +58,7 @@ static void options(void) {
     enum { WHITE = 0xffffffff, SOFT = 0xffb9c4d6, RED = 0xffe5232b, GOLD = 0xffffd23f };
     box(0, 0, 1280, 720, 0xa0000000); box(150, 50, 980, 620, 0xf0182238); box(150, 50, 980, 64, RED); text(176, 62, 30, "Super Mario 3D Land", WHITE); const char *k = "L1 / R1: page"; text(1104 - wide(k, 20), 69, 20, k, WHITE);
     float x = 176; for (int i = 0; i < TABS; i++) { float w = wide(tabs[i].name, 23); if (i == tab) box(x - 10, 158, w + 20, 4, GOLD); text(x, 124, 23, tabs[i].name, i == tab ? WHITE : SOFT); x += w + 42; }
-    int n = count(tab); float y = 178, h = n > 11 ? 34 : 38, size = n > 11 ? 21 : 23;
+    int n = count(tab); float y = 178, h = n > 13 ? 32 : n > 11 ? 34 : 38, size = n > 11 ? 21 : 23;
     for (int i = 0; i < n; i++, y += h) {
         int id = tabs[tab].rows[i], on = i == row; if (on) box(166, y, 948, h - 3, 0xff2b4a86); u32 c = on ? WHITE : SOFT; float ty = y + (h - 3 - size * FONT_HIGH / FONT_SIZE) / 2;
         const char *name = id < S_COUNT ? settings[id].name : id == DO_RESUME ? "Back to the game" : id == DO_STANDARD ? "Standard settings for this page" : id == DO_RESTART ? sure == id ? "Restart now? Press Cross again" : "Restart" : sure == id ? "Quit now? Press Cross again" : "Quit"; text(184, ty, size, name, sure && sure == id ? GOLD : c);
@@ -84,7 +84,7 @@ int menu_paint(int *n) {
         else { box(o[0] - 4, o[2] - 4, o[1] - o[0] + 8, 4, 0xffffd23f); box(o[0] - 4, o[3], o[1] - o[0] + 8, 4, 0xffffd23f); box(o[0] - 4, o[2], 4, o[3] - o[2], 0xffffd23f); box(o[1], o[2], 4, o[3] - o[2], 0xffffd23f); }
     }
     if (!menu_open) {
-        float y = 620; const char *who; for (int p = 0; p < 2; p++) { int s = mods_bubble(p, &who); if (!s) continue; char t[80]; snprintf(t, sizeof t, s == 2 ? "%s: jump to come back" : "%s is in a bubble", who); note(y, t); y -= 48; }
+        float y = 620; const char *who; for (int p = 0; p < 2; p++) { int s = mods_bubble(p, &who); if (!s) continue; char t[80]; snprintf(t, sizeof t, s == 2 ? "%s: jump to come back" : "%s floats along", who); note(y, t); y -= 48; }
         if (mods_playing() && !buttons_second()) note(y, "Player 2: turn on a second controller"); else if (hint_until >= 6 && hint_until < 14 && !mods_playing()) note(y, "Select + Start: options");
     }
     if (set[S_SHOW_FPS]) { char t[24]; snprintf(t, sizeof t, "%d fps", fps > 60 ? 60 : fps); float w = wide(t, 22); box(1280 - w - 40, 676, w + 20, 32, 0x90000000); text(1280 - w - 30, 679, 22, t, 0xffffffff); }

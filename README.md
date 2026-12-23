@@ -45,7 +45,7 @@ The buttons can be changed in the options, along with the resolution (720p or 10
 
 ## Two players
 
-Turn on **Two players** in the options and connect a second controller. From the next course on, Mario and Luigi play together. Whoever is hit or left behind floats in a bubble and jumps to come back.
+Turn on **Two players** in the options and connect a second controller. From the next course on, Mario and Luigi play together. Whoever is hit or left behind floats after the other and jumps to come back.
 
 ## Building it
 
