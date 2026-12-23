@@ -78,6 +78,7 @@ static int next(u32 w[8], u32 **list) {
 }
 static int run(const u32 *w, u32 *list) {
     TR("gx %02x %08x %08x %08x %08x %08x %08x %08x", w[0] & 0xff, w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+    cap_command(w, list);
     switch (w[0] & 0xff) {
     case 0: g_copy(w[2], w[1], w[3]); return IRQ_DMA;
     case 1: gpu_list(list ? list : P(w[1]), w[1], w[2]); if (list) free(list); return IRQ_P3D;

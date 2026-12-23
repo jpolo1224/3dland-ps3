@@ -27,6 +27,7 @@ int main(void) {
     u64 next = k_us(), told = next;
     while (!quit) {
         next += 16667; u64 now = k_us(); if (next > now) sysUsleep(next - now); else if (now - next > 100000) next = now;
+        { static const u8 at[] = { 12, 35, 60, 90, 120 }; static u32 n; if (n < sizeof at && now > at[n] * 1000000ull) { n++; cap_want = 1; } }   // for now: some pictures by themselves
         input_update(); gsp_vblank(); sysUtilCheckCallback();
         if (now - told > 5000000) { told = now; gsp_status(); k_report(); }
     }

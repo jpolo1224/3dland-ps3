@@ -414,3 +414,5 @@ void k_init(void) {
     wr8(VA_CONFIG + 0x14, 1); wr8(VA_CONFIG + 0x16, 1); wr32(VA_CONFIG + 0x40, g_linear_size); wr32(VA_CONFIG + 0x44, 0x02C00000); wr32(VA_CONFIG + 0x48, 0x01400000);
     wr32(VA_SHARED + 4, 1);
 }
+// nobody gets the turn (the one who has it stops at its next request)
+void k_freeze(int on) { if (on) lock(); else unlock(); }

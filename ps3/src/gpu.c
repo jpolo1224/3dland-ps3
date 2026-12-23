@@ -1,5 +1,6 @@
 // What the 3DS's graphics chip is asked to do. For now: listened to, the memory work done, nothing drawn.
 #include "g3.h"
+#include "pica.h"
 static u32 seen[128][5]; static int nseen;
 static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
     for (int i = 0; i < nseen; i++) if (seen[i][0] == a && seen[i][1] == b && seen[i][2] == c && seen[i][3] == d && seen[i][4] == e) return 0;
@@ -7,16 +8,11 @@ static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
     return 0;
 }
 void gpu_init(void) {}
-static u32 regs[0x300], lists, draws;
-void gpu_list(const u32 *w, u32 va, u32 bytes) {
-    (void)va; u32 n = bytes / 4; lists++;
-    for (u32 i = 0; i + 1 < n;) {
-        u32 v = w[i], h = w[i + 1], id = h & 0xffff, more = h >> 20 & 0x7ff, seq = h >> 31; i += 2;
-        for (u32 k = 0;; k++) { if (id < 0x300) regs[id] = v; if (id == 0x22E || id == 0x22F) draws++; if (k == more || i >= n) break; v = w[i++]; if (seq) id++; }
-        if (more & 1) i++;                       // in pairs of words
-    }
-    if (!(lists % 500)) k_log("%u lists, %u draws", lists, draws);
-}
+static u32 lists, draws;
+void pica_draw(int indexed) { (void)indexed; draws++; }
+void pica_draw_imm(void) { draws++; }
+const uint32_t *pica_jump(uint32_t pa, uint32_t bytes) { u32 va = pa_to_va(pa); if (!va) return 0; cap_jump(va, bytes); return P(va); }
+void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; pica_list(w, va, bytes); if (!(lists % 500)) k_log("%u lists, %u draws", lists, draws); }
 void gpu_fill(u32 from, u32 to, u32 value, u32 control) {
     if (new_one(2, from, to, value, control)) k_log("fill %08x-%08x with %08x (%x)", from, to, value, control);
     if (to <= from) return;
