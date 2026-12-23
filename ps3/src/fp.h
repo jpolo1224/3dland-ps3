@@ -1,0 +1,24 @@
+// What the PICA200 does to a pixel (textures, lighting, six combiners, fog, alpha test) as RSX fragment programs.
+// Plain C, the same on the PS3 and in the checks on the Mac.
+#pragma once
+#include <stdint.h>
+// numbers that change without the program changing: written into its code for each draw
+enum { FPN_KONST = 0 /* 6 */, FPN_BUF = 6, FPN_FOG, FPN_ALPHA /* the reference, in steps of 1/255 */, FPN_DEPTH /* scale, offset */, FPN_AMBIENT, FPN_BORDER /* 3 */,
+       FPN_LIGHT = 14 /* for each of 8: specular 0, specular 1, diffuse, ambient, position, spot direction, distance bias and scale */, FPN_COUNT = 14 + 56 };
+typedef struct {
+    uint32_t src[6], op[6], comb[6], scale[6];
+    uint32_t buffer;        // 0x0E0: fog, what goes into the buffer, which way fog runs
+    uint32_t alpha;         // 0x104 without its reference
+    uint32_t tex;           // 0x080's units, bit 13 unit 2 uses coordinate 1; 16-21 borders
+    uint32_t light;         // 1: on
+    uint32_t c0, c1, n, ids, abs, in, lscale, cfg;
+    uint32_t wbuffer;
+} FpKey;
+typedef struct { uint16_t word, id; } FpPatch;
+#define FP_WORDS 16384
+typedef struct { uint32_t w[FP_WORDS]; int n, regs, kill; FpPatch patch[1024]; int patches; uint32_t vary /* VPO_ bits it reads */; const char *why; } FpCode;
+void fp_key(FpKey *k, const uint32_t *reg);
+int fp_build(FpCode *o, const FpKey *k);
+void fp_numbers(float n[FPN_COUNT][4], const uint32_t *reg);
+// The tables, 256 x 32 texels of two 16-bit numbers: the value, then the step to the next + 0.5; rows 0-23 light, 24 fog
+void fp_tables(uint32_t *texels, const uint32_t light[24][256], const uint32_t fog[128]);
