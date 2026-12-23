@@ -1,0 +1,19 @@
+name: probe
+# Small programs that show which layouts a PS3 starts (probe/). Nothing of the game is in them.
+on:
+  push:
+    paths: ['probe/*.c', 'probe/*.h', '.github/workflows/probe.yml']
+  workflow_dispatch:
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        shell: bash
+        run: |
+          mkdir o; F="-std=gnu11 -O2 -mcpu=cell -mhard-float -maltivec -mabi=altivec -mminimal-toc -fno-strict-aliasing -ffunction-sections -fdata-sections -Wall -Werror=implicit-function-declaration -Wno-misleading-indentation -I$PSL1GHT/ppu/include -Ips3/src"
+          for f in probe/main.c probe/small.c ps3/src/rsx.c; do $PS3DEV/ppu/bin/ppu-gcc $F -c $f -o o/$(basename $f .c).o || exit 1; done
+      - uses: actions/upload-artifact@v4
+        with: {name: probe, path: o, retention-days: 5}
