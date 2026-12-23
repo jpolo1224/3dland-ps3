@@ -3,6 +3,7 @@
 #include "mods.h"
 #include "settings.h"
 #include "buttons.h"
+#include "single.h"     // touch.course: the title plays back a recorded run, which must go as it was recorded
 #include <math.h>
 volatile int game_ends;
 static int valid(u32 a) { return !(a & 3) && ((a >= VA_IMAGE && a < VA_IMAGE_END) || (a >= VA_LINEAR && a < VA_LINEAR + g_linear_size) || (a >= VA_STACK_TOP - 0x40000 && a < VA_SHARED_END)); }
@@ -133,7 +134,7 @@ int mods_hook(Cpu *c, int t, u32 pc) {
     case 0x176a98: if (set[S_TIMER]) c->r[0] = 0; return 0;
     case 0x176af0: { s32 n = c->r[0]; full_time = n <= 0 ? 0 : n > 999 ? 21978 : n * 22; return 0; }
     case 0x176aa4: if (set[S_TIMER] && full_time && valid(c->r[0] + 0x18) && (s32)rd32(c->r[0] + 0x18) < full_time) wr32(c->r[0] + 0x18, full_time); return 0;
-    case 0x18fa50: if (set[S_INVINCIBLE]) { u32 f = word(c->r[0] + 4); if (f) { wr32(f, rd32(f) & ~1u); wr32(f + 4, rd32(f + 4) & ~0x10u); } } return 0;
+    case 0x18fa50: if (set[S_INVINCIBLE] && touch.course) { u32 f = word(c->r[0] + 4); if (f) { wr32(f, rd32(f) & ~1u); wr32(f + 4, rd32(f + 4) & ~0x10u); } } return 0;
     case 0x31a1a8: rumble_death(0); return 0;
     case TAKE_LIFE: rumble_death(1); keep_life(); return 0;
     case REGISTER: registers(c, t); return 0;
