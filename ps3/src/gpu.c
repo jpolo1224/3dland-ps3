@@ -25,7 +25,7 @@ static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
     return 0;
 }
 #define R pica.reg
-static u64 spent_marks, spent_match;
+static u64 spent_marks, spent_match, spent_vertices, sent_bytes;
 static u32 frame, between, lists, draws, dropped, shows, textures, texture_bytes, decodes, slow; static int ready;
 static inline u32 fbits(float f) { union { float f; u32 u; } x = { f }; return x.u; }
 static u32 hash(const u32 *w, u32 n) { u32 h = 2166136261u; while (n--) h = (h ^ *w++) * 16777619u; return h ^ h >> 15; }
@@ -237,7 +237,7 @@ static void send_vertices(u32 first, u32 count, u32 used) {
         if (!q->kind) { constant_attribute(s, pica.fixed[a]); continue; }
         u32 l = q->buffer, st = buffers[l].stride, va = buffers[l].va + first * st;
         if (q->kind == 1) {
-            if (!at[l]) { u32 n = (count - 1) * st + buffers[l].span; memcpy(rsx_ring(n + 16, &at[l]), P(va), n); }
+            if (!at[l]) { u32 n = (count - 1) * st + buffers[l].span; sent_bytes += n; memcpy(rsx_ring(n + 16, &at[l]), P(va), n); }
             if (q->type == 3) array(s, 1, at[l] + q->at, st, q->n, 2); else array(s, 1, at[l] + (q->at & ~3u), st, q->type == 2 && (q->at >> 1 & 1) + q->n <= 2 ? 2 : 4, q->type == 2 ? 5 : 7);
             continue;
         }
@@ -308,15 +308,18 @@ static void play_plain(void) {                  // before all of them are there:
 }
 // A picture between costs as much drawing as a whole one, and the game waits for the drawing. So where the game falls behind
 // its own 30 pictures a second they are left out, and tried again later: each time that fails, twice as long after.
-static struct { u64 at, work; u32 n, slow, bad, good; int off; u32 left, wait; } pace = { .wait = 600 };
+// Where the game itself makes more than 30 (its logo, while it loads) there is nothing to put between, and the logo's scene
+// does not wait for the drawing: with more of it than fits, loading never had its turn. So it begins without them.
+static struct { u64 at, work, sum; u32 n, slow, bad, good; int off; u32 left, wait; } pace = { .wait = 600, .off = 1 };
 static u64 worked;            // by the graphics thread, waiting for the RSX counted in
 static int keeps_up(void) {
-    if (!set[S_FPS60]) { memset(&pace, 0, sizeof pace); pace.wait = 600; return 0; }
+    if (!set[S_FPS60]) { memset(&pace, 0, sizeof pace); pace.wait = 600; pace.off = 1; return 0; }
     u64 t = k_tb(), d = t - pace.at; pace.at = t; if (pace.left) pace.left--;
-    if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.work = worked; return !pace.off; }     // it was loading, or paused
-    pace.slow += d > 79800ull * 40; if (++pace.n < 30) return !pace.off;
-    int slow = pace.slow; u32 work = (worked - pace.work) / 30 / 79800; pace.n = pace.slow = 0; pace.work = worked;
-    if (pace.off) { if (!pace.left && slow < 3 && work < 15) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second again"); } }
+    if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited; return !pace.off; }     // it was loading, or paused
+    pace.sum += d; pace.slow += d > 79800ull * 40; if (++pace.n < 30) return !pace.off;
+    int slow = pace.slow, own = pace.sum / 30 < 79800ull * 30; u32 work = (worked - rsx_flip_waited - pace.work) / 30 / 79800; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
+    if (pace.off) { if (!pace.left && !own && slow < 3 && work < 20) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
+    else if (own) { pace.off = 1; pace.bad = 0; interp_forget(); }
     else if (slow < 10) { pace.bad = 0; if (++pace.good == 60) pace.wait = 600; }
     else if (++pace.bad == 2) { pace.off = 1; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: %d of the game's last 30 were late, drawing took %u ms each", slow, work); }
     return !pace.off;
@@ -369,7 +372,7 @@ static void draw(int kind) {
     if (kind == 2) {
         u32 at; u64 perm = R[0x2BB] | (u64)R[0x2BC] << 32; int m = (R[0x242] & 15) + 1; if (m > 12) m = 12; memcpy(rsx_ring(count * 192, &at), pica_imm, count * 192);
         for (int a = 0; a < m; a++) { int s = perm >> 4 * a & 15; if (used >> s & 1) { array(s, 1, at + 16 * a, 192, 4, 2); have |= 1u << s; } }
-    } else { send_vertices(first, n, used); for (int a = 0; a < nattr; a++) have |= 1u << attr[a].reg; }
+    } else { u64 t0 = k_tb(); send_vertices(first, n, used); spent_vertices += k_tb() - t0; for (int a = 0; a < nattr; a++) have |= 1u << attr[a].reg; }
     static const float none[4] = { 0, 0, 0, 1 }; for (int s = 0; s < 16; s++) if (!(used >> s & 1)) array(s, 0, 0, 0, 0, 0); else if (!(have >> s & 1)) constant_attribute(s, none);
     state(0x1738, 0); rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
     static const u8 prim[4] = { 5, 6, 7, 5 }; u32 mode = prim[R[0x25E] >> 8 & 3];
@@ -532,9 +535,9 @@ void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u show
 u32 gpu_shows(void) { return shows; }
 void gpu_worked(u64 t) { worked += t; }
 void gpu_times(void) {        // where the time of the last ten seconds went, for each picture of the game
-    static u64 was[7]; static u32 f0, s0, d0; u64 v[7] = { k_tb(), k_ran, worked, rsx_waited, rsx_flip_waited, spent_match, spent_marks }; u32 f = frame - f0, s = shows - s0, d = draws - d0; float ms[7];
-    for (int i = 0; i < 7; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
-    k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f), %u draws", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], d / f);
+    static u64 was[9]; static u32 f0, s0, d0; u64 v[9] = { k_tb(), k_ran, worked, rsx_waited, rsx_flip_waited, spent_match, spent_marks, spent_vertices, sent_bytes }; u32 f = frame - f0, s = shows - s0, d = draws - d0; float ms[9];
+    for (int i = 0; i < 9; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
+    k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
 }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
