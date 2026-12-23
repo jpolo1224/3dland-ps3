@@ -29,7 +29,9 @@ CAP = bytes.fromhex('00000001000000300000000000000001' '400000000000000000000000
 DIG = bytes.fromhex('00000002000000400000000000000001' '627CB1808AB938E32C8C091708726A57' '9E2586E4000000000000000000000000' '00000000000000000000000000005DC0')
 NUB = bytes.fromhex('00000001000000300000000000000000' '00000000000000000000000000000000' '000000000000003B0000000100002000')
 
-def make_self(elf, cid, k):
+def make_self(elf, cid, k, name=b'EBOOT.BIN', app=False):
+    """app: an ordinary program, without a package's content block"""
+    K = lambda n: k[('appold_' if app else 'npdrm_') + n]
     u = lambda f, o: struct.unpack_from('>' + f, elf, o)
     phoff, shoff = u('QQ', 32); ehsize, phsize, phnum, shsize, shnum = u('5H', 52)
     seg = []
@@ -38,10 +40,11 @@ def make_self(elf, cid, k):
         d = zlib.compress(raw, 9) if size else b''; mac, key, iv = os.urandom(64), os.urandom(16), os.urandom(16)
         seg.append(dict(n=i, comp=1 + bool(size), sha=hmac.new(mac, d, hashlib.sha1).digest().ljust(32, b'\0'), mac=mac, key=key, iv=iv, data=aes('ctr', key, d, iv)))
     npd = struct.pack('>4I', 0x4E504400, 1, 3, 1) + cid.encode().ljust(48, b'\0') + bytes(16)
-    npd += omac(k['npdrm_omac_key3'], cid.encode().ljust(48, b'\0') + b'EBOOT.BIN')
+    npd += omac(k['npdrm_omac_key3'], cid.encode().ljust(48, b'\0') + name)
     npd += omac(bytes(a ^ b for a, b in zip(k['npdrm_omac_key1'], k['npdrm_omac_key2'])), npd[:0x60])
     npd = struct.pack('>4I', 3, 0x90, 0, 0) + npd + bytes(16)
-    ident = struct.pack('>QIIQQ', 0x1010000001000003, 0x01000002, 8, 0x0001000000000000, 0)
+    if app: npd = b''
+    ident = struct.pack('>QIIQQ', 0x1010000001000003, 0x01000002, 4 if app else 8, 0x0001000000000000, 0)
     heads = elf[:phoff + phnum * phsize]; heads += bytes(-(0x90 + len(heads)) % 16)
     pm = 0x90 + len(heads); sv = pm + 32 * phnum; cf = sv + 16; meta = cf + len(CAP + DIG) + len(npd); crypt = b''; table = []
     for s in seg: at = len(crypt) // 16; table.append((at, at + 6, at + 7)); crypt += s['sha'] + s['mac'] + s['key'] + s['iv']
@@ -52,12 +55,12 @@ def make_self(elf, cid, k):
     plain = struct.pack('>IIHHIQQ', 0x53434500, 2, 1, 1, meta - 32, start, len(elf))
     plain += struct.pack('>10Q', 3, 0x70, 0x90, 0x90 + phoff, at, pm, sv, cf, len(CAP + DIG + npd), 0) + ident + heads + pms + struct.pack('>4I', 1, 0, 16, 0) + CAP + DIG + npd
     if len(plain) != meta: sys.exit('the header is not as long as it says')
-    info = k['npdrm_keypair_d']; signed = struct.pack('>QIIIIQ', sig, 1, phnum, len(crypt) // 16, 0x30, 0) + segs + crypt + NUB
-    I = lambda n: int.from_bytes(k['npdrm_' + n], 'big')
+    info = K('keypair_d'); signed = struct.pack('>QIIIIQ', sig, 1, phnum, len(crypt) // 16, 0x30, 0) + segs + crypt + NUB
+    I = lambda n: int.from_bytes(K(n), 'big')
     z = int.from_bytes(hashlib.sha1(plain + info + signed).digest(), 'big'); S = (I('R') * I('Da') + z) * pow(I('K'), I('n') - 2, I('n')) % I('n')
     signed += b'\0' + I('R').to_bytes(20, 'big') + b'\0' + S.to_bytes(20, 'big') + bytes(6)
     signed = signed.ljust(start - meta - 64, b'\0')
-    return plain + k['npdrm_keypair_e'] + aes('ctr', info[:16], signed, info[32:48]) + body + elf[shoff:shoff + shnum * shsize]
+    return plain + K('keypair_e') + aes('ctr', info[:16], signed, info[32:48]) + body + elf[shoff:shoff + shnum * shsize]
 
 def read_self(f, k):
     """back to the program; stops at anything that isn't as it should be"""
