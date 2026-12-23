@@ -305,7 +305,7 @@ static void svc(KThread *t, u32 num, u32 pc) {
         KObject *o = k_obj(t, r[0]);
         if (o && o->type == KO_SHMEM && r[1] && r[1] != o->addr) {
             k_log("shared memory (%x bytes) mapped at %08x", o->size, r[1]);
-            if (r[1] < VA_LINEAR || r[1] + o->size > VA_TOP) k_fatal("shared memory at %08x, where there is none", r[1]);
+            if ((r[1] < 0x10000000u || r[1] + o->size > 0x10040000u) && (r[1] < VA_LINEAR || r[1] + o->size > VA_TOP)) k_fatal("shared memory at %08x, where there is none", r[1]);
             if (o->addr) g_copy(r[1], o->addr, o->size);
             o->addr = r[1];
         }
