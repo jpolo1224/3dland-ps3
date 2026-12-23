@@ -28,6 +28,10 @@ static int files(u32 *buttons, u32 pressed, u32 *used) {
         for (int i = 0; i < n; i++) if (d[i].key == BUTTON) for (int k = 0; k < 2; k++) if (!(have >> k & 1) && inside((k ? erase : copy)->b, d[i].b)) { const float *q = d[i].b; float w = q[1] - q[0], h = q[3] - q[2]; have |= 1 << k; o[k][0] = q[0] + .068f * w; o[k][1] = q[1] - .068f * w; o[k][2] = q[2] + .015f * h; o[k][3] = q[3] - .26f * h; break; }
         if (have == 3) kind = 2;
     } else if (marks) { kind = 1; for (int i = 0; i < n; i++) { float y = (d[i].b[2] + d[i].b[3]) / 2; if (d[i].key == NOTEBOOK && y >= sel[2] && y <= sel[3]) { book = &d[i]; break; } } }
+    if (!kind && pressed & A) {                 // the demo of a title left alone: its one wide button knows Start and a finger only
+        const float *q = 0; int many = 0; for (int i = 0; i < n; i++) if (d[i].key == BUTTON) { q = d[i].b; many++; }
+        if (many == 1 && q[1] - q[0] > 300) { press((q[0] + q[1]) / 2, (q[2] + q[3]) / 2); *used |= A; *buttons &= ~A; }
+    }
     if (kind != last) { focus = kind == 2 ? ON_COPY : NONE; last = kind; }
     if (!kind) { focus = NONE; return 0; }
     if (focus == ON_NOTEBOOK && !book) focus = NONE;
