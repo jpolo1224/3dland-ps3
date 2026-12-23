@@ -38,13 +38,14 @@ static int set_mode(u32 lines) {
 }
 void *rsx_alloc(u32 bytes, u32 *offset) { void *p = rsxMemalign(128, (bytes + 127) & ~127u); if (p) { u32 o; rsxAddressToOffset(p, &o); *offset = o; } return p; }
 void rsx_free(void *p) { rsxFree(p); }
-int rsx_open(void) {
+int rsx_open(void) {                             // once: the screen that copies the game over opens it before the game does
+    static int open; if (open) return 1;
     void *host = memalign(1 << 20, HOST); if (!host) return 0;
     rsxInit(&ctx, LIBRARY, HOST, host); if (!ctx) return 0;
     for (int i = 0; i < SEGMENTS; i++) { segment[i] = (u32 *)((u8 *)host + SEGMENT_START + i * SEGMENT); u32 o; rsxAddressToOffset(segment[i], &o); segment_at[i] = o; }
     next_segment(1); gcmSetFlipMode(GCM_FLIP_VSYNC);
     for (int i = 0; i < 2; i++) if (!(ring[i] = rsx_alloc(RING, &ring_at[i]))) return 0;
-    return rsx_mode(720);
+    return open = rsx_mode(720);
 }
 static void *screen[2];
 int rsx_mode(u32 lines) {
