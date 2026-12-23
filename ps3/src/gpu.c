@@ -10,6 +10,7 @@
 #include <math.h>
 #include <rsx/nv40.h>
 enum { SCALE = 3 };
+enum { STENCIL_ON = 0x328, STENCIL_MASK = 0x32C, STENCIL_TWO_SIDED = 0x348 };     // nv40.h has these two sides the wrong way round
 static u32 seen[128][5]; static int nseen;
 static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
     for (int i = 0; i < nseen; i++) if (seen[i][0] == a && seen[i][1] == b && seen[i][2] == c && seen[i][3] == d && seen[i][4] == e) return 0;
@@ -144,7 +145,7 @@ static Surf *inside(u32 va) { for (int i = nsurfs - 1; i >= 0; i--) if (!surfs[i
 static void set_target(u32 c, u32 pitch, u32 z, u32 zpitch, u32 w, u32 h) { rsx_target(c, pitch, z, zpitch, w, h); rsx_cmd(NV40TCL_VIEWPORT_HORIZ, 2); rsx_word(w << 16); rsx_word(h << 16); }
 static void clear(void) {
     u32 mask = 0; if (colour->clear) mask |= 0xF0; if (zeta->clear) mask |= 3; if (!mask) return;
-    scissor(0, 0, colour->pw, colour->ph); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_WRITE_ENABLE, 1); state(NV40TCL_STENCIL_FRONT_ENABLE + 4, 0xff);
+    scissor(0, 0, colour->pw, colour->ph); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_WRITE_ENABLE, 1); state(STENCIL_MASK, 0xff);
     u32 v = colour->clear_value, z = zeta->clear_value; rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, v >> 8 | v << 24); rsx_reg(NV40TCL_CLEAR_VALUE_DEPTH, z << 8 | z >> 24); rsx_reg(NV40TCL_CLEAR_BUFFERS, mask); colour->clear = zeta->clear = 0;
 }
 static int bind_target(void) {
@@ -243,9 +244,9 @@ static void draw_state(void) {
     u32 cull = R[0x40] & 3; state(NV40TCL_CULL_FACE_ENABLE, cull == 1 || cull == 2); if (cull == 1 || cull == 2) state(NV40TCL_CULL_FACE, (cull == 1) == turned ? 0x405 : 0x404);
     u32 om = R[0x107], on = R[0x114] & 3 || R[0x115] & 3, bl = R[0x101], sf = R[0x105], so = R[0x106];
     int test = on && om & 1, write = on && om >> 12 & 1 && R[0x115] & 2; state(NV40TCL_DEPTH_TEST_ENABLE, test || write); state(NV40TCL_DEPTH_FUNC, test ? compare[om >> 4 & 7] : 0x207); state(NV40TCL_DEPTH_WRITE_ENABLE, write);
-    int st = on && sf & 1 && (R[0x116] & 3) == 3; state(NV40TCL_STENCIL_FRONT_ENABLE, st);
+    int st = on && sf & 1 && (R[0x116] & 3) == 3; state(STENCIL_ON, st);
     if (st) {
-        static const u16 op[8] = { 0x1E00, 0, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508 }; state(0x32c, R[0x115] & 1 ? sf >> 8 & 255 : 0); state(0x330, compare[sf >> 4 & 7]); state(0x334, sf >> 16 & 255); state(0x338, sf >> 24);
+        static const u16 op[8] = { 0x1E00, 0, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508 }; state(STENCIL_MASK, R[0x115] & 1 ? sf >> 8 & 255 : 0); state(0x330, compare[sf >> 4 & 7]); state(0x334, sf >> 16 & 255); state(0x338, sf >> 24);
         state(0x33c, op[so & 7]); state(0x340, op[so >> 4 & 7]); state(0x344, op[so >> 8 & 7]);
     }
     u32 cm = R[0x113] & 15 ? om >> 8 & 15 : 0; state(NV40TCL_COLOR_MASK, (cm & 1 ? 0x10000 : 0) | (cm & 2 ? 0x100 : 0) | (cm & 4 ? 1 : 0) | (cm & 8 ? 0x1000000 : 0));
@@ -256,7 +257,8 @@ static void draw_state(void) {
         state(NV40TCL_BLEND_EQUATION, eq[bl >> 8 & 7] << 16 | eq[bl & 7]); state(NV40TCL_BLEND_COLOR, (c & 0xff00ff00) | (c & 255) << 16 | (c >> 16 & 255));
     }
     static const u16 lo[16] = { 0x1500, 0x1501, 0x1502, 0x1503, 0x150F, 0x150C, 0x1505, 0x150A, 0x150E, 0x1507, 0x1508, 0x1506, 0x1509, 0x1504, 0x150B, 0x150D };
-    u32 l = R[0x102] & 15; int logic = !blend && l != 3; state(NV40TCL_COLOR_LOGIC_OP_ENABLE, logic); if (logic) state(NV40TCL_COLOR_LOGIC_OP, lo[l]);
+    u32 l = R[0x102] & 15; if (!blend && l == 6) { l = 3; state(NV40TCL_COLOR_MASK, 0); }      // the colour stays as it is: shadow volumes
+    int logic = !blend && l != 3; state(NV40TCL_COLOR_LOGIC_OP_ENABLE, logic); if (logic) state(NV40TCL_COLOR_LOGIC_OP, lo[l]);
     state(NV40TCL_DEPTH_CONTROL, 1);
 }
 static void draw(int kind) {
@@ -301,7 +303,7 @@ void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; pica_list(w, va, bytes
 // ---- copies
 static void quad(const Surf *s, float sx, float sy, float sw, float sh, int smooth, int x, int y, int w, int h, int tw, int th) {   // part of a surface over part of the target
     rsx_room(); rsx_reserve(8192); rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
-    state(NV40TCL_DEPTH_TEST_ENABLE, 0); state(NV40TCL_DEPTH_WRITE_ENABLE, 0); state(NV40TCL_STENCIL_FRONT_ENABLE, 0); state(NV40TCL_BLEND_ENABLE, 0); state(NV40TCL_COLOR_LOGIC_OP_ENABLE, 0); state(NV40TCL_CULL_FACE_ENABLE, 0); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_CONTROL, 1 << 4);
+    state(NV40TCL_DEPTH_TEST_ENABLE, 0); state(NV40TCL_DEPTH_WRITE_ENABLE, 0); state(STENCIL_ON, 0); state(NV40TCL_BLEND_ENABLE, 0); state(NV40TCL_COLOR_LOGIC_OP_ENABLE, 0); state(NV40TCL_CULL_FACE_ENABLE, 0); state(NV40TCL_COLOR_MASK, 0x01010101); state(NV40TCL_DEPTH_CONTROL, 1 << 4);
     scissor(x, y, w, h); float v[8] = { tw * .5f, th * .5f, .5f, 0, tw * .5f, th * .5f, .5f, 0 }; viewport(v);
     set_texture(0, s->offset, ARGB_ROWS, 1, s->pw, s->ph, s->pitch, 3 | 3 << 8 | 3 << 16, ON, (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV); for (int u = 1; u < 4; u++) state(NV40TCL_TEX_ENABLE(u), 0);
     use_vp(&copy_vp); use_fp(&copy_fp, 0); u32 at; float *q = rsx_ring(64, &at), c[16];
@@ -336,7 +338,7 @@ static void fixed_state(void) {
     rsx_room(); memset(known, 0, sizeof known); target_set = 0;
     state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF); for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);
     for (int i = 0; i < 8; i++) { rsx_cmd(NV40TCL_VIEWPORT_CLIP_HORIZ(i), 2); rsx_word(4095u << 16); rsx_word(4095u << 16); }
-    rsx_cmd(NV40TCL_DEPTH_RANGE, 2); rsx_word(fbits(0)); rsx_word(fbits(1)); state(NV40TCL_SHADE_MODEL, 0x1D01); state(NV40TCL_MRT_COLOR_MASK, 0); state(NV40TCL_ALPHA_TEST_ENABLE, 0); state(NV40TCL_STENCIL_BACK_ENABLE, 0); state(NV40TCL_STENCIL_FRONT_ENABLE, 0);
+    rsx_cmd(NV40TCL_DEPTH_RANGE, 2); rsx_word(fbits(0)); rsx_word(fbits(1)); state(NV40TCL_SHADE_MODEL, 0x1D01); state(NV40TCL_MRT_COLOR_MASK, 0); state(NV40TCL_ALPHA_TEST_ENABLE, 0); state(STENCIL_TWO_SIDED, 0); state(STENCIL_ON, 0);
     state(NV40TCL_DITHER_ENABLE, 0); state(NV40TCL_TWO_SIDE_LIGHT_EN, 0); state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0); state(NV40TCL_CLIP_PLANE_ENABLE, 0); state(NV40TCL_FRONT_FACE, 0x900);
     for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), 2);
 }
