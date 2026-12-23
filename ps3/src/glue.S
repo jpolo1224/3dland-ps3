@@ -1,5 +1,5 @@
 // Between the translated code and ours. The game's r0-r14 are r14-r28, its s0-s21 are f0-f21; r29 is the thread's
-// Cpu, r30 the constants; r2 and r13 stay the PS3's own. No game code is in this file.
+// Cpu, r30 where the 3DS's memory starts, r31 its stack pointer + r30, r3-r6 the translation's own; r2 and r13 stay the PS3's own. No game code is in this file.
     .machine "cell"
 .macro FUNC name
     .section ".opd","aw"
@@ -40,6 +40,7 @@
     bl .\to
     nop
     REGS lwz, 29
+    oris 31, 27, 0x8000
     FLOATS lfs, 29
     lwz 0, 120(1)
     mtcrf 0xff, 0
@@ -70,7 +71,7 @@ arm_hook:
     cmplw 0, 9, 0
     bge- 0, \no
     rlwinm 11, 12, 0, 0, 29
-    lwz 9, 0(11)
+    lwzx 9, 11, 30
     lis 10, game_code_start@ha
     addi 10, 10, game_code_start@l
     subf 10, 10, 9
@@ -121,9 +122,10 @@ FUNC guest_enter
     .endr
     mr 29, 3
     mr 12, 4
-    lis 30, arm_consts@ha
-    addi 30, 30, arm_consts@l
+    li 30, 0
+    oris 30, 30, 0x8000
     REGS lwz, 29
+    oris 31, 27, 0x8000
     FLOATS lfs, 29
     mtctr 12
     bctrl
@@ -146,8 +148,9 @@ FUNC guest_enter
 arm_odd_ld4:
     rlwinm 9,10,3,27,28
     rlwinm 8,10,0,0,29
-    lwz 10,0(8)
-    lwz 8,4(8)
+    lwzx 10,8,30
+    addi 8,8,4
+    lwzx 8,8,30
     subfic 7,9,32
     srw 10,10,9
     slw 8,8,7
@@ -156,29 +159,29 @@ arm_odd_ld4:
 .globl arm_odd_ld2
 arm_odd_ld2:
     xori 8,10,3
-    lbz 9,0(8)
+    lbzx 9,8,30
     addi 10,10,1
     xori 8,10,3
-    lbz 10,0(8)
+    lbzx 10,8,30
     slwi 10,10,8
     or 10,10,9
     blr
 .globl arm_odd_st4
 arm_odd_st4:
     xori 8,10,3
-    stb 9,0(8)
+    stbx 9,8,30
     addi 10,10,1
     srwi 9,9,8
     xori 8,10,3
-    stb 9,0(8)
+    stbx 9,8,30
     addi 10,10,1
     srwi 9,9,8
 .globl arm_odd_st2
 arm_odd_st2:
     xori 8,10,3
-    stb 9,0(8)
+    stbx 9,8,30
     addi 10,10,1
     srwi 9,9,8
     xori 8,10,3
-    stb 9,0(8)
+    stbx 9,8,30
     blr

@@ -85,3 +85,4 @@ int setup_files(void) {
     }
     textures(); return 1;
 }
+void setup_say(const char *text) { ask(text, 0); }

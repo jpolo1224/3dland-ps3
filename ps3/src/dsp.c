@@ -115,12 +115,12 @@ static void output(void *p) {
     a.numChannels = AUDIO_PORT_2CH; a.numBlocks = AUDIO_BLOCK_8; a.attrib = 0; a.level = 1.f;
     int bad = audioInit() || audioPortOpen(&a, &port) || audioGetPortConfig(port, &c) || audioCreateNotifyEventQueue(&q, &key) || audioSetNotifyEventQueue(key); sysEventQueueDrain(q);
     if (bad || audioPortStart(port)) k_fatal("no sound output");
-    u32 wrote = (u32)*(volatile u64 *)P(c.readIndex);
+    u32 wrote = (u32)*(volatile u64 *)H(c.readIndex);
     for (;;) {
         if (sysEventQueueReceive(q, &e, 1000000)) continue;
-        u32 now = (u32)*(volatile u64 *)P(c.readIndex);
+        u32 now = (u32)*(volatile u64 *)H(c.readIndex);
         for (int n = 0; n < 3 && ((wrote - now) & 7) < 3; n++) {  // three blocks ahead, 16 ms
-            wrote = (wrote + 1) & 7; float *o = (float *)P(c.audioDataStart + wrote * 256 * 2 * 4);
+            wrote = (wrote + 1) & 7; float *o = (float *)H(c.audioDataStart + wrote * 256 * 2 * 4);
             for (int i = 0; i < 256; i++) {
                 if (at >= 160 << 16) { at -= 160 << 16; src[0][0] = src[160][0]; src[0][1] = src[160][1]; sysLwMutexLock(&D, 0); if (running && !k_paused) { tick(src + 1); float v = set[S_VOLUME] / 100.f; if (v < 1) for (int j = 1; j <= 160; j++) { src[j][0] *= v; src[j][1] *= v; } } else memset(src + 1, 0, 160 * 8); sysLwMutexUnlock(&D); }
                 u32 k = at >> 16; float f = (float)(at & 0xffff) * (1.f / 65536.f); o[2 * i] = src[k][0] + (src[k + 1][0] - src[k][0]) * f; o[2 * i + 1] = src[k][1] + (src[k + 1][1] - src[k][1]) * f; at += step;

@@ -3,6 +3,8 @@
 
 One function per ARM function; ARM calls are real calls. What stays where:
   ARM r0-r14 -> r14-r28, always as clean 32-bit values at the edges of a block; r29 -> the thread's state (struct Cpu)
+  r30 = 0x80000000: the 3DS's address a is the PS3's a + r30 (the PS3 gives a program no memory at the 3DS's own addresses)
+  r31 = the stack pointer (r27) + r30, always; r3-r6 = the same for up to four other registers, within a block (moved)
   VFP s0-s21 -> f0-f21; s22-s31 stay in the state (the game hardly uses them), which leaves f22-f31 for work
   flags, only when somebody reads them: cr6 = signed (lt: N!=V, eq: Z, gt), cr7 = unsigned (lt: no carry, gt: higher),
   cr5 = lt: N, gt: V, cr1 = the last VFP comparison. cr0 is for work.
@@ -30,7 +32,7 @@ class Todo(Exception): pass
 
 class Fn:
     def __init__(s, an, reg, names, ext={}, ret=set()):
-        s.ext, s.ret, s.far = ext, ret, len(reg.insns) > 1200; s.an, s.reg, s.names, s.o, s.dirty, s.n = an, reg, names, [], set(), 0; s.hand = set(); s.pre = []; s.fall = collections.Counter()
+        s.ext, s.ret, s.far = ext, ret, len(reg.insns) > 1200; s.an, s.reg, s.names, s.o, s.dirty, s.n = an, reg, names, [], set(), 0; s.hand = set(); s.pre = []; s.fall = collections.Counter(); s.bias, s.slot = {}, 0
     def e(s, *l): s.o += l
     def lab(s): s.n += 1; return f'.L{s.reg.entry:x}_{s.n}'
     # ---- values
@@ -46,7 +48,26 @@ class Fn:
     def clean(s, r):
         if r in s.dirty: s.e(f'clrldi {A(r)},{A(r)},32'); s.dirty.discard(r)
         return A(r)
-    def wr(s, r, dirty): (s.dirty.add if dirty else s.dirty.discard)(r); s.sure.discard(r)
+    def wr(s, r, dirty):
+        if r == 13: dirty and s.e('clrldi 27,27,32'); dirty = False; s.e('oris 31,27,0x8000')
+        (s.dirty.add if dirty else s.dirty.discard)(r); s.sure.discard(r); s.bias.pop(r, None)
+    def forget(s): s.sure.clear(); s.bias.clear()
+    def moved(s, bs, keep=True):  # a register with bs (clean, or rubbish that nobody reads) + r30
+        r = bs - 14
+        if keep and r == 13: return 31
+        if keep and r in s.bias: return s.bias[r]
+        c = 3 + s.slot; s.slot = s.slot + 1 & 3
+        for k in [k for k, v in s.bias.items() if v == c]: del s.bias[k]
+        s.e(f'oris {c},{bs},0x8000')
+        if keep and 0 <= r < 15: s.bias[r] = c
+        return c
+    X = {'lwz': 'lwzx', 'stw': 'stwx', 'lbz': 'lbzx', 'stb': 'stbx', 'lhz': 'lhzx', 'lha': 'lhax', 'sth': 'sthx', 'lfs': 'lfsx', 'stfs': 'stfsx'}
+    def at(s, o, bs):  # how to reach the word at bs + o: call it before anything that branches; then word()
+        if bs == A(13): return o, 31
+        if bs == 'pc': s.e(f'addis 11,30,{(o + 0x8000) >> 16}'); return s16(o), 11
+        if not o and bs - 14 not in s.bias: return None, bs
+        return o, s.moved(bs)
+    def word(s, op, d, where): o, r = where; s.e(f'{s.X[op]} {d},{r},30' if o is None else f'{op} {d},{o}({r})')
     def flush(s):
         for r in sorted(s.dirty): s.e(f'clrldi {A(r)},{A(r)},32')
         s.dirty.clear()
@@ -97,7 +118,7 @@ class Fn:
         if N in live: s.e(f'crmove 2,21' if V in live else 'nop', f'cmpwi 5,{res},0'); V in live and s.e('crmove 21,2')
     # ---- memory
     def off(s, rn, off, t):  # (displacement, base) for the word at rn + off
-        if rn == 15: a = (s.pc + 8 + off) & 0xFFFFFFFF; s.e(f'lis {t},{(a + 0x8000) >> 16}'); return s16(a), t
+        if rn == 15: return (s.pc + 8 + off) & 0xFFFFFFFF, 'pc'
         if not -32768 <= off < 32768: raise Todo('far')
         return off, s.clean(rn)
     # A word or halfword may be at any address on the 3DS; here only an aligned one can be read at once. So the address
@@ -107,12 +128,13 @@ class Fn:
         s.slow += [f'{l}:'] + ea + (['mflr 0'] if keep else []) + ([] if load else [f'mr 9,{d}']) + [f'bl arm_odd_{name}'] + (['mtlr 0'] if keep else []) + ([f'mr {d},10'] if load else []) + fix + [f'b {k}']
         return f'{k}:'
     def mem(s, op, d, base, disp, x, ok=True):  # a load or store of a byte (x 3) or halfword (x 2); the base register may be sp: always a multiple of 4
-        if base == A(13): s.e(f'{op} {d},{disp ^ x}({base})'); return
+        if base == A(13): s.e(f'{op} {d},{disp ^ x}(31)'); return
+        if base == 'pc': s.li(11, disp); base, disp = 11, 0
         t = 10
         if disp: s.e(f'addi {t},{base},{disp}', f'xori {t},{t},{x}')
         else: s.e(f'xori {t},{base},{x}')
         back = None if ok or x == 3 else s.odd(d, [f'xori {t},{t},2'], [f'exts{"h"} {d},{d}'] if op == 'lha' else [], t, 1, op[0] == 'l', 'ld2' if op[0] == 'l' else 'st2')
-        s.e(f'{op} {d},0({t})'); back and s.e(back)
+        s.e(f'{s.X[op]} {d},{t},30'); back and s.e(back)
     def access(s, w, kind, load, rt, rt2=None):  # single transfers: kind w b h sb sh d
         rn = b(w, 19, 16); up = w >> 23 & 1; pre = w >> 24 & 1; wb = not pre or w >> 21 & 1
         extra = b(w, 27, 25) == 0; disp = t = None
@@ -145,16 +167,19 @@ class Fn:
         d = 12 if load and rt == 15 else A(rt) if load else stval
         late = load and wb and rt == rn
         if late: d = 12
-        if load and kind == 'd' and bs in (A(rt),): s.e(f'mr 11,{bs}'); bs = 11; assert not wb or rn != rt
         if kind == 'w':
             back = None
+            if bs == 'pc' and not ok: s.li(11, o); o, bs = 0, 11
+            where = None if o & 3 and not ok else s.at(o, bs)
             if not ok:
                 if o & 3: s.e(f'addi 10,{bs},{o}')
                 back = s.odd(d, [] if o & 3 else [f'addi 10,{bs},{o}'], [], 10 if o & 3 else bs, 3, load, 'ld4' if load else 'st4')
-            s.e(f'{"lwz" if load else "stw"} {d},{o}({bs})'); back and s.e(back)
+            s.word('lwz' if load else 'stw', d, where or (None, 10)); back and s.e(back)
         elif kind == 'd':
             if wb and rn in (rt, rt2): raise Todo('ldrd over its base')
-            for r, k in ((rt, 0), (rt2, 4)): s.e(f'{"lwz" if load else "stw"} {A(r)},{o + k}({bs})')
+            if bs == 'pc': o, c = s.at(o, bs)
+            else: c = s.moved(bs)
+            for r, k in ((rt, 0), (rt2, 4)): s.e(f'{"lwz" if load else "stw"} {A(r)},{o + k}({c})')
         else:
             op, x = {'b': ('lbz' if load else 'stb', 3), 'sb': ('lbz', 3), 'h': ('lhz' if load else 'sth', 2), 'sh': ('lha', 2)}[kind]
             s.mem(op, d, bs, o, x, ok or disp is not None and fine and not disp & 1)
@@ -169,9 +194,10 @@ class Fn:
         p, u, usr, wb, load, rn, L = w >> 24 & 1, w >> 23 & 1, w >> 22 & 1, w >> 21 & 1, w >> 20 & 1, b(w, 19, 16), [i for i in range(16) if w >> i & 1]
         if usr or not L or rn == 15: raise Todo('ldm/stm form')
         n = 4 * len(L); o = (4 if p else 0) if u else -n + (0 if p else 4); bs = s.clean(rn)
-        if load and rn in L: s.e(f'mr 11,{bs}'); bs = 11
+        c = s.moved(bs, rn != 13 or 13 not in L)
+        if load and rn in L and wb: s.e(f'mr 11,{bs}')
         for i, r in enumerate(L):
-            at = f'{o + 4 * i}({bs})'
+            at = f'{o + 4 * i}({c})'
             if load: s.e(f'lwz {12 if r == 15 else A(r)},{at}'); r != 15 and s.wr(r, False)
             else: v = s.rd(r) if r != 15 else (s.li(12, s.pc + 8), 12)[1]; s.e(f'stw {v},{at}')
         if wb and not (load and rn in L): s.e(f'addi {A(rn)},{A(rn)},{n if u else -n}'); s.wr(rn, rn != 13)
@@ -221,7 +247,7 @@ class Fn:
             if dbl and (D or M): raise Todo('d16')
             p = get(fd if dbl else sd, 24)
             if ext < 10: q = get(fm if dbl else sm, 25)
-            else: q = 25; s.e('lfs 25,0(30)')   # r30 -> 0.0f and the other constants
+            else: q = 25; s.e('lfs 25,64(29)')   # the state's pad0: 0.0f
             s.e(f'fcmpu 1,{p},{q}'); return
         if ext == 15:
             if dbl:
@@ -268,11 +294,12 @@ class Fn:
             if p == u or rn == 15: raise Todo('vldm')
             n = imm // 2 * 2 if dbl else imm; o = 0 if u else -4 * imm; bs = s.clean(rn)
             if not n or first + n > 32: raise Todo('vldm count')
+        where = s.at(o, bs) if n == 1 or bs == 'pc' else (o, s.moved(bs))
         for k in range(n):
-            i = first + k
-            if i < 22: s.e(f'{"lfs" if load else "stfs"} {i},{o + 4 * k}({bs})')
-            elif load: s.e(f'lwz 0,{o + 4 * k}({bs})', f'stw 0,{NATIVE_CTX_S + 4 * i}(29)')
-            else: s.e(f'lwz 0,{NATIVE_CTX_S + 4 * i}(29)', f'stw 0,{o + 4 * k}({bs})')
+            i = first + k; at = (where[0] + 4 * k if where[0] is not None else None, where[1])
+            if i < 22: s.word('lfs' if load else 'stfs', i, at)
+            elif load: s.word('lwz', 0, at); s.e(f'stw 0,{NATIVE_CTX_S + 4 * i}(29)')
+            else: s.e(f'lwz 0,{NATIVE_CTX_S + 4 * i}(29)'); s.word('stw', 0, at)
         if wb: s.e(f'addi {A(rn)},{A(rn)},{4 * imm if u else -4 * imm}'); s.wr(rn, rn != 13)
         s.sure.add(rn)
     # ---- leaving
@@ -378,9 +405,9 @@ class Fn:
         if o >> 4 == 1:   # exclusive
             if o not in (0x18, 0x19) or 15 in (d, n) or not o & 1 and m == 15: raise Todo('exclusive form')
             a = s.clean(d)
-            if o & 1: s.e(f'mr 11,{a}', f'lwz {A(n)},0({a})', 'stw 11,336(29)', f'stw {A(n)},348(29)'); return s.wr(n, False)
+            if o & 1: s.e(f'mr 11,{a}', f'lwzx {A(n)},{a},30', 'stw 11,336(29)', f'stw {A(n)},348(29)'); return s.wr(n, False)
             l, f = s.lab(), s.lab(); x = s.clean(m)
-            s.e('lwz 11,336(29)', f'cmplw 0,11,{a}', 'li 0,0', 'stw 0,336(29)', 'li 10,1', f'bne 0,{f}', 'lwz 11,348(29)', f'{l}:', f'lwarx 0,0,{a}', 'cmplw 0,0,11', f'bne 0,{f}', f'stwcx. {x},0,{a}', f'bne- 0,{l}', 'li 10,0', f'{f}:', f'mr {A(n)},10'); return s.wr(n, False)
+            s.e('lwz 11,336(29)', f'cmplw 0,11,{a}', 'li 0,0', 'stw 0,336(29)', 'li 10,1', f'bne 0,{f}', 'lwz 11,348(29)', f'{l}:', f'lwarx 0,{a},30', 'cmplw 0,0,11', f'bne 0,{f}', f'stwcx. {x},{a},30', f'bne- 0,{l}', 'li 10,0', f'{f}:', f'mr {A(n)},10'); return s.wr(n, False)
         if o >> 4 or o >> 1 in (2, 3): raise Todo('swp/umaal')
         if o >> 1 == 0: s.e(f'mullw {A(d)},{A(m)},{A(rs)}'); s.wr(d, True)
         elif o >> 1 == 1: s.e(f'mullw 0,{A(m)},{A(rs)}', f'add {A(d)},0,{A(n)}'); s.wr(d, True)
@@ -589,7 +616,7 @@ class Fn:
         targets |= {t for a in I for t in s.an.cases.get(a, ())}
         calls = any(a in HOOKS or R.insns[a]['kind'] in ('call', 'icall', 'svc') or W[a] >> 24 & 15 == 11 or s.byhand(a) for a in I)
         for attempt in range(2):
-            R.frame = calls or attempt; s.o = []; s.slow = []; s.sure = set(); s.dirty = set(); s.tab = []; s.fall.clear()
+            R.frame = calls or attempt; s.o = []; s.slow = []; s.sure = set(); s.dirty = set(); s.bias = {}; s.tab = []; s.fall.clear()
             if s.body(I, W, out, targets) or R.frame: break
         name = s.names[R.entry]; head = [f'.globl {name}', f'.long {R.entry}', f'{name}:'] + (['mflr 0', 'std 0,16(1)', 'stdu 1,-112(1)'] if R.frame else [])
         if I[0] != R.entry: head.append(f'b .L{R.entry:x}_{R.entry:x}')
@@ -601,11 +628,11 @@ class Fn:
         skip = None; cond = 14; ok = True
         def close():
             nonlocal skip
-            if skip: s.flush(); s.e(f'{skip}:'); skip = None; s.sure.clear()
+            if skip: s.flush(); s.e(f'{skip}:'); skip = None; s.forget()
         for k, a in enumerate(I):
             w = W[a]; s.pc = a; c = w >> 28; rec = s.reg.insns[a]
-            if a in targets: close(); s.flush(); s.sure.clear(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
-            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook'); s.sure.clear(); (a == s.reg.entry or a in s.names) and s.answered()   # also where the function before it runs on into it
+            if a in targets: close(); s.flush(); s.forget(); s.e(f'.L{s.reg.entry:x}_{a:x}:')
+            if a in HOOKS: close(); s.flush(); s.li(12, a); s.e('bl arm_hook'); s.forget(); (a == s.reg.entry or a in s.names) and s.answered()   # also where the function before it runs on into it
             if skip and c != cond: close()
             plain_b = b(w, 27, 24) == 10 and c < 14; t = a + 8 + ((w & 0xFFFFFF ^ 0x800000) - 0x800000) * 4 if plain_b else 0
             if plain_b and t == a + 4 and s.inside(t): pass
@@ -616,7 +643,7 @@ class Fn:
                 n = len(s.o); m = len(s.slow); dd = set(s.dirty)
                 try: s.one(w, rec, out[a])
                 except Todo as x: del s.o[n:], s.slow[m:]; s.dirty = dd; s.fall[str(x)] += 1; ok = False; s.step()
-                if any(x.startswith('bl ') for x in s.o[n:]): s.sure.clear()
+                if any(x.startswith('bl ') for x in s.o[n:]): s.forget()
                 if skip and (s.effect(w & 0x0FFFFFFF | 0xE0000000)[1] or a + 4 in targets): close()
             nxt = I[k + 1] if k + 1 < len(I) else None
             if not rec['ends'] and nxt != a + 4 or rec['ends'] and c < 14 and nxt != a + 4:
@@ -682,6 +709,6 @@ def main():
     h = 0
     for (w,) in struct.iter_unpack('<I', code[:0x2A2000]): h = ((h << 5 | h >> 27) & 0xFFFFFFFF) ^ w
     (outd / 'tables.s').write_text('.section .rodata.game_functions,"a"\n.align 3\n.globl game_functions\ngame_functions:\n' + ''.join(f'.long F_{e:x},0\n' for e in E)
-        + f'.section .rodata,"a"\n.align 3\n.globl game_function_count\ngame_function_count: .long {len(E)}\n.globl game_code_sum\ngame_code_sum: .long {h}\n.globl arm_consts\n.align 3\narm_consts: .long 0,0\n')
+        + f'.section .rodata,"a"\n.align 3\n.globl game_function_count\ngame_function_count: .long {len(E)}\n.globl game_code_sum\ngame_code_sum: .long {h}\n')
     print(len(E), 'functions; left to the interpreter:', sum(fall.values()), fall.most_common(25)); print('functions that take flags:', len(ext), 'that return them:', {hex(k) if k else k: ''.join(sorted(v)) for k, v in ret.items()})
 if __name__ == '__main__': main()

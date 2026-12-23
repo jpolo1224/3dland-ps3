@@ -1,5 +1,5 @@
 // Super Mario 3D Land for the PS3: what the parts of the runtime share.
-// The 3DS's memory sits at its own addresses in this program (link.ld), as big-endian words: the byte at
+// The 3DS's memory starts at 0x80000000 (memory.c): its address a is ours + 0x80000000. It is kept as big-endian words: the byte at
 // address a is at a ^ 3, the halfword at a ^ 2, so words, the most common, need no swapping at all.
 #pragma once
 #include <stdint.h>
@@ -10,7 +10,9 @@ typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define P(a) ((void *)(uintptr_t)(u32)(a))
+#define P(a) ((void *)(uintptr_t)((u32)(a) | 0x80000000u))   // the 3DS's address
+#define H(a) ((void *)(uintptr_t)(u32)(a))                  // one of the PS3's, kept in 32 bits
+int memory_open(void);                     // asks the PS3 for all of it; 0 when that fails
 #define ODD(x) __builtin_expect(!!(x), 0)
 static inline u32 rd8(u32 a) { return *(volatile u8 *)P(a ^ 3); }
 static inline void wr8(u32 a, u32 v) { *(volatile u8 *)P(a ^ 3) = (u8)v; }
@@ -36,7 +38,7 @@ void g_copy(u32 to, u32 from, u32 n);      // the 3DS's memory to itself
 #define VA_CONFIG      0x1FF80000u
 #define VA_SHARED      0x1FF81000u
 #define VA_TLS         0x1FF82000u         // 0x200 for each thread
-#define VA_SHARED_END  0x10100000u         // from 0x10000000: blocks the game places by itself (tools/link_script.py)
+#define VA_SHARED_END  0x10100000u         // from 0x10000000: blocks the game places by itself
 #define VA_SHMEM       0x1FF86000u         // blocks the services share with the game when it names no address
 #define VA_TOP         0x1FF90000u
 extern u32 g_linear_size;
@@ -45,7 +47,7 @@ static inline u32 pa_to_va(u32 pa) { return pa >= 0x20000000u ? pa - 0x20000000u
 // a guest thread's registers; the translated code knows these offsets (r29)
 typedef struct Cpu {
     u32 r[15], pc;                         // 0
-    u32 pad0[4], excl_valid, q, ge, pad1;  // 64: excl_valid 80, ge 88
+    u32 pad0[4], excl_valid /* pad0 stays 0: a constant for the translation */, q, ge, pad1;  // 64: excl_valid 80, ge 88
     u32 s[32];                             // 96
     u32 fpscr, tls, tls_rw;                // 224
     u32 pad2[25], excl_addr, pad3;         // 336

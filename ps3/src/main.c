@@ -8,7 +8,7 @@
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
 #include <sysmodule/sysmodule.h>
-SYS_PROCESS_PARAM(1001, 0x40000)
+SYS_PROCESS_PARAM(1001, 0x100000)
 extern u32 game_functions[]; extern const u32 game_function_count; extern char game_code_start[];
 u32 g_linear_size = 0x03C00000;
 void gsp_status(void);
@@ -17,16 +17,18 @@ static void on_system(u64 status, u64 param, void *p) { (void)param; (void)p; if
 u32 host_of(u32 pc) {
     if (pc < VA_IMAGE || pc >= 0x3A2000u || pc & 3) return 0;
     u32 h = *(u32 *)P(pc); if (h < game_functions[0] || h > game_functions[2 * (game_function_count - 1)] || h & 3) return 0;
-    return *(u32 *)P(h - 4) == pc ? h : 0;
+    return *(u32 *)H(h - 4) == pc ? h : 0;
 }
 int main(void) {
-    k_init(); k_log("Super Mario 3D Land for PS3");
+    int there = memory_open(); if (there) k_init();
+    k_log("Super Mario 3D Land for PS3");
     sysModuleLoad(SYSMODULE_FS); sysModuleLoad(SYSMODULE_IO); sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_system, 0);
+    if (!there) { setup_say("The PS3 did not give the game its memory. Restart the console and try again."); return 1; }
     settings_load(); if (!setup_files()) return 0;
     if (fs_open_game("/dev_hdd0/game/SM3LPS301/USRDIR/game.cci")) return 1;
     int prio = fs_load_code(); if (prio < 0) return 1; mods_start();
     // where a function starts, the game's memory now names its translation (see glue.S)
-    for (u32 i = 0; i < game_function_count; i++) { u32 h = game_functions[2 * i]; *(u32 *)P(*(u32 *)P(h - 4)) = h; }
+    for (u32 i = 0; i < game_function_count; i++) { u32 h = game_functions[2 * i]; *(u32 *)P(*(u32 *)H(h - 4)) = h; }
     k_log("%u functions; starting", game_function_count);
     k_run_main(VA_IMAGE, prio);
     u64 next = k_us(), told = next;
