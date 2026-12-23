@@ -111,15 +111,16 @@ static int in(const uint32_t *l, int n, uint32_t k) { while (n--) if (l[n] == k)
 #define IN(l, k) in(l, sizeof l / 4, k)
 static const uint32_t menus[] = { 0x4f79fdd0, 0x6f4d42ec, 0x0573b779, 0x4ea50f87, 0x9ff559b7, 0xad45bbfd, 0x171a67a3, 0xca1f3915, 0xafe5f24b, 0x6eda0dd8, 0xc092a841, 0xe581d045 }, guide[] = { 0xffb245fa, 0xaf0b94e4, 0xebe9c903, 0xdeba7f8d },
     course[] = { 0x42bb2088, 0xb9677785, 0x7a9afa54, 0x43275a89 }, map[] = { 0x249082f4, 0x552492bd, 0x92fff6da, 0x146c412f, 0x96b0a9a9, 0xd14c4afc, 0xb912b655, 0x2102ccb7, 0xa448ef7a };
-static uint32_t had[64]; static int nhad, any; static float box[HUD_PIECES][4];
+static uint32_t had[64]; static int nhad, any, item; static float box[HUD_PIECES][4];
 static int count(const uint32_t *l, int n) { int c = 0; for (int i = 0; i < nhad; i++) c += in(l, n, had[i]); return c; }
 #define COUNT(l) count(l, sizeof l / 4)
-void touch_begin(void) { buttons_seen_begin(); nhad = any = nkeys = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
+void touch_begin(void) { buttons_seen_begin(); nhad = any = item = nkeys = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
 int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
     uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
     Box b; int there = shade_all(ids, first, n, sent, &b) && b.front;
     if (there) {        // not all of it is drawn with the touch screen's own view
         float vw = pica_f24(R[0x41]), vh = pica_f24(R[0x43]); int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
+        if (vh == 200) item = 1;        // the stocked item's picture
         if (vw != 120 || vh != 160 || vx || vy) { b.x0 = ((b.x0 + 1) * vw + vx) / 120 - 1; b.x1 = ((b.x1 + 1) * vw + vx) / 120 - 1; b.y0 = ((b.y0 + 1) * vh + vy) / 160 - 1; b.y1 = ((b.y1 + 1) * vh + vy) / 160 - 1; }
     }
     if (there && k) { const float q[4] = { (1 - b.y1) * 160, (1 - b.y0) * 160, (1 - b.x1) * 120, (1 - b.x0) * 120 }; buttons_seen(k, q); if (k == 0x0a82e8f0 && buttons_marks_hidden()) return 0; }
@@ -141,7 +142,7 @@ int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *r
 // A question over the guide to the buttons (the first start asks one) has at least three of a menu's pieces
 void touch_end(void) {
     int map_was = touch.map; buttons_seen_end();
-    touch.menu = COUNT(menus) >= (COUNT(guide) < 2 ? 1 : 3); touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; touch.no_item = in(had, nhad, 0xb5e36914); memcpy(touch.box, box, sizeof box);
+    touch.menu = COUNT(menus) >= (COUNT(guide) < 2 ? 1 : 3); touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; touch.item = item; memcpy(touch.box, box, sizeof box);
     if (touch.menu || !touch.map) map_open = 0;
     touch.kind = touch.menu || (touch.map && map_open) ? SCREEN_MENU : touch.course ? SCREEN_HUD : SCREEN_NONE; frame++; nkeys = 0; if (touch.map && !map_was) mods_map();
 }
