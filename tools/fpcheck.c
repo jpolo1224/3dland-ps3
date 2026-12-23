@@ -27,7 +27,7 @@ static int run(const FpCode *o, float num[][4], float *out) {
         case 1: E(a[c]); break; case 2: E(a[c] * b[c]); break; case 3: E(a[c] + b[c]); break; case 4: E(a[c] * b[c] + e[c]); break; case 5: E(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]); break; case 6: E(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]); break;
         case 8: E(fminf(a[c], b[c])); break; case 9: E(fmaxf(a[c], b[c])); break; case 10: E(a[c] < b[c]); break; case 11: E(a[c] >= b[c]); break; case 12: E(a[c] <= b[c]); break; case 13: E(a[c] > b[c]); break; case 14: E(a[c] != b[c]); break; case 15: E(a[c] == b[c]); break;
         case 17: E(floorf(a[c])); break; case 18: if (cc[d[1] >> 21 & 3] != 0) return 0; break; case 0x1A: E(1 / a[0]); break; case 0x1B: E(1 / sqrtf(a[0])); break;
-        case 0x17: { int u = d[0] >> 17 & 15; if (u < 3) { E(texel[u][c]); } else { int x = (int)(a[0] * 256), y = (int)(a[1] * 32); if (x < 0 || x > 255 || y < 0 || y > 31) { printf("table read outside: %g %g\n", a[0], a[1]); return -1; } uint32_t q = tabs[y * 256 + x]; r[0] = (q & 0xffff) / 65535.f; r[1] = (q >> 16) / 65535.f; } break; }
+        case 0x17: { int u = d[0] >> 17 & 15; if (u < 3) { E(texel[u][c]); } else { int x = (int)(a[0] * 256), y = (int)(a[1] * 32); if (x < 0 || x > 255 || y < 0 || y > 31) { printf("table read outside: %g %g\n", a[0], a[1]); return -1; } uint32_t q = tabs[y * 256 + x]; r[3] = (q >> 24) / 255.f; r[0] = (q >> 16 & 255) / 255.f; r[1] = (q >> 8 & 255) / 255.f; r[2] = (q & 255) / 255.f; } break; }
         default: return -1;
         }
         static const float sc[8] = { 1, 2, 4, 8, 1, .5f, .25f, .125f }; for (int c = 0; c < 4; c++) { r[c] *= sc[d[2] >> 28 & 7]; if (d[0] >> 31) r[c] = clampf(r[c]); }

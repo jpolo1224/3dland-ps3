@@ -118,7 +118,7 @@ void input_update(void);
 extern int cap_want;                          // set: the next picture is kept in a file (capture.c)
 void cap_command(const u32 *w, const u32 *list); void cap_jump(u32 va, u32 bytes);
 void k_freeze(int on); int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format); extern u32 g_frames;
-void gpu_init(void);
+void gpu_init(void); void gpu_show(u32 top, u32 bottom); void gpu_status(void);
 void gpu_list(const u32 *words, u32 va, u32 bytes);
 void gpu_fill(u32 from, u32 to, u32 value, u32 control);
 void gpu_transfer(u32 in, u32 out, u32 in_dim, u32 out_dim, u32 flags);

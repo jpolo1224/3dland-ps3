@@ -20,5 +20,7 @@ typedef struct { uint32_t w[FP_WORDS]; int n, regs, kill; FpPatch patch[1024]; i
 void fp_key(FpKey *k, const uint32_t *reg);
 int fp_build(FpCode *o, const FpKey *k);
 void fp_numbers(float n[FPN_COUNT][4], const uint32_t *reg);
-// The tables, 256 x 32 texels of two 16-bit numbers: the value, then the step to the next + 0.5; rows 0-23 light, 24 fog
+// The tables, 256 x 32 texels of two 16-bit numbers (alpha red, green blue): the value, then the step to the next + 0.5; rows 0-23 light, 24 fog
 void fp_tables(uint32_t *texels, const uint32_t light[24][256], const uint32_t fog[128]);
+void fp_table(uint32_t *row, const uint32_t *light); void fp_fog(uint32_t *row, const uint32_t *fog);    // one row
+void fp_copy(FpCode *o);        // texture 0 as it is

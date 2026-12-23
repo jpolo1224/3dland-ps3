@@ -8,7 +8,7 @@
 enum { IRQ_PSC0, IRQ_PSC1, IRQ_VBLANK_TOP, IRQ_VBLANK_BOTTOM, IRQ_PPF, IRQ_P3D, IRQ_DMA };
 #define QUEUES 4
 static sys_lwmutex_t G; static sys_lwcond_t work, idle; static int have;
-static KObject *shared, *events[QUEUES]; static int nthreads, busy, asked;
+static KObject *shared, *events[QUEUES]; static int nthreads, busy, asked, show;
 static u32 lcd[0x200 / 4], swaps[2]; u32 g_frames;
 typedef struct { u32 addr, stride, format; } Screen;
 static Screen screens[2];
@@ -32,7 +32,7 @@ static void interrupt(int id) {
 static void take_screen(int s) {
     for (int t = 0; t < nthreads; t++) {
         u32 b = sh() + 0x200 + 0x80 * t + (s ? 0x40 : 0); if (!rd8(b + 1)) continue;
-        u32 e = b + 4 + 0x1C * (rd8(b) & 1); if (screens[s].addr != rd32(e + 4) && !s) g_frames++;
+        u32 e = b + 4 + 0x1C * (rd8(b) & 1); if (screens[s].addr != rd32(e + 4)) { show = 1; if (!s) g_frames++; }
         screens[s] = (Screen){ rd32(e + 4), rd32(e + 12), rd32(e + 16) & 7 }; wr8(b + 1, 0); swaps[s]++;
     }
 }
@@ -41,7 +41,7 @@ void gsp_vblank(void) {
     if (!have) return;
     lock(); int behind = waiting() > 8; unlock();
     if (behind || !sh()) return;                 // the game keeps the pace of the graphics
-    take_screen(0); take_screen(1); interrupt(IRQ_VBLANK_TOP); interrupt(IRQ_VBLANK_BOTTOM);
+    take_screen(0); take_screen(1); if (show) { lock(); asked = 1; sysLwCondSignal(&work); unlock(); } interrupt(IRQ_VBLANK_TOP); interrupt(IRQ_VBLANK_BOTTOM);
 }
 int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format) { *addr = screens[s].addr; *stride = screens[s].stride; *format = screens[s].format; return *addr != 0; }
 
@@ -92,7 +92,8 @@ static void worker(void *p) {
     (void)p; gpu_init(); lock();
     for (;;) {
         u32 w[8], *list;
-        while (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) sysLwCondWait(&work, 0); }
+        if (show) { show = 0; unlock(); gpu_show(screens[0].addr, screens[1].addr); lock(); }
+        if (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) sysLwCondWait(&work, 0); continue; }
         busy = 1; unlock(); int irq = run(w, list); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
     }
 }

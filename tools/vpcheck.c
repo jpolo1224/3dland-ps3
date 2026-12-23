@@ -18,7 +18,7 @@ static struct { uint32_t k[24]; VpCode c; } cache[256]; static int nc;
 static void draw(int kind) {
     ref_state(); draws++; uint32_t key[24] = { pica.reg[0x2BA] & 0xffff, pica.reg[0x2B0], pica.reg[0x4F], pica.reg[0x2BD], pica.prog_version }; memcpy(key + 5, &pica.reg[0x2B1], 16); memcpy(key + 9, &pica.reg[0x50], 28);
     int i = 0; while (i < nc && memcmp(cache[i].k, key, sizeof key)) i++;
-    if (i == nc) { nc++; memcpy(cache[i].k, key, sizeof key); if (!vp_build(&cache[i].c, pica.prog, pica.swz, pica.reg, 31)) printf("NOT CONVERTED: entry %x: %s\n", key[0], cache[i].c.why); if (cache[i].c.n > (int)longest) longest = cache[i].c.n; }
+    if (i == nc) { nc++; memcpy(cache[i].k, key, sizeof key); if (!vp_build(&cache[i].c, pica.prog, pica.swz, pica.reg, 31, 0)) printf("NOT CONVERTED: entry %x: %s\n", key[0], cache[i].c.why); if (cache[i].c.n > (int)longest) longest = cache[i].c.n; }
     VpCode *v = &cache[i].c; if (v->why) { bad++; return; }
     static float c[VPC_COUNT][4]; memset(c, 0, sizeof c); memcpy(c, pica.cf, sizeof pica.cf); c[VPC_K][1] = 1; c[VPC_K][2] = .5f; c[VPC_K][3] = -1; for (int r = 0; r < 4; r++) c[VPC_FIX + r][r] = 1;
     uint32_t n = pica.reg[0x228], ix = pica.reg[0x227]; if (kind == 2) n = 0; if (n > 600) n = 600;

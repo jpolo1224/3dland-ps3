@@ -58,7 +58,8 @@ static void turn(F *f, int d, S v) {            // v turned by the quaternion in
 // a table's value at entry R_X.x (whole) and the part R_X.z of the way to the next, into d.x
 static void table(F *f, int d, int mask, int row, float scale) {
     mad(f, R_X, X | Y, pick(r_(R_X), 0, 0, 0, 0), k4(1 / 256.f, 0, 0, 0), k4(.5f / 256, (row + .5f) / 32, 0, 0), 0); tex(f, R_Y, 3, r_(R_X));
-    o2(f, ADD, R_Y, Y, one(r_(R_Y), 1), k1(-32768 / 65535.f), 0); mad(f, d, mask, one(r_(R_Y), 1), one(r_(R_X), 2), one(r_(R_Y), 0), 0);
+    o2(f, MUL, R_Y, ALL, r_(R_Y), k4(255 / 65535.f, 65280 / 65535.f, 255 / 65535.f, 65280 / 65535.f), 0); o2(f, ADD, R_Y, X, one(r_(R_Y), 0), one(r_(R_Y), 3), 0);
+    o2(f, ADD, R_Y, Y, one(r_(R_Y), 1), one(r_(R_Y), 2), 0); o2(f, ADD, R_Y, Y, one(r_(R_Y), 1), k1(-32768 / 65535.f), 0); mad(f, d, mask, one(r_(R_Y), 1), one(r_(R_X), 2), one(r_(R_Y), 0), 0);
     // both numbers are kept at half their size, so that a step of nearly 1 fits
     o2(f, MUL, d, mask, r_(d), k1(2 * scale), 0);
 }
@@ -244,8 +245,8 @@ void fp_numbers(float n[FPN_COUNT][4], const uint32_t *r) {
         o[6][0] = small(b[10] & 0xfffff, 7, 12); o[6][1] = small(b[11] & 0xfffff, 7, 12); o[6][2] = o[6][3] = 0;
     }
 }
-static uint32_t pair(float v, float d) { int a = (int)floorf(v * .5f * 65535 + .5f), b = (int)floorf(d * .5f * 65535 + .5f) + 32768; return (uint32_t)(a < 0 ? 0 : a > 65535 ? 65535 : a) | (uint32_t)(b < 0 ? 0 : b > 65535 ? 65535 : b) << 16; }
-void fp_tables(uint32_t *t, const uint32_t light[24][256], const uint32_t fog[128]) {
-    for (int l = 0; l < 24; l++) for (int i = 0; i < 256; i++) { uint32_t e = light[l][i]; int d = e >> 12 & 0x7ff; if (e >> 23 & 1) d = -d; t[l * 256 + i] = pair((e & 0xfff) / 4095.f, d / 2047.f); }
-    for (int i = 0; i < 128; i++) { int d = fog[i] & 0x1fff; if (d >= 0x1000) d -= 0x2000; t[24 * 256 + i] = pair((fog[i] >> 13 & 0x7ff) / 2047.f, d / 2047.f); }
-}
+static uint32_t pair(float v, float d) { int a = (int)floorf(v * .5f * 65535 + .5f), b = (int)floorf(d * .5f * 65535 + .5f) + 32768; return (uint32_t)(a < 0 ? 0 : a > 65535 ? 65535 : a) << 16 | (uint32_t)(b < 0 ? 0 : b > 65535 ? 65535 : b); }
+void fp_table(uint32_t *t, const uint32_t *light) { for (int i = 0; i < 256; i++) { uint32_t e = light[i]; int d = e >> 12 & 0x7ff; if (e >> 23 & 1) d = -d; t[i] = pair((e & 0xfff) / 4095.f, d / 2047.f); } }
+void fp_fog(uint32_t *t, const uint32_t *fog) { for (int i = 0; i < 128; i++) { int d = fog[i] & 0x1fff; if (d >= 0x1000) d -= 0x2000; t[i] = pair((fog[i] >> 13 & 0x7ff) / 2047.f, d / 2047.f); } }
+void fp_tables(uint32_t *t, const uint32_t light[24][256], const uint32_t fog[128]) { for (int l = 0; l < 24; l++) fp_table(t + l * 256, light[l]); fp_fog(t + 24 * 256, fog); }
+void fp_copy(FpCode *o) { memset(o, 0, sizeof *o); o->regs = 2; FpKey k; memset(&k, 0, sizeof k); F f = { o, &k, 0 }; tex(&f, R_PREV, 0, in_(I_TC)); o->w[f.last] |= halves(1); }

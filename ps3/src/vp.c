@@ -10,7 +10,7 @@ enum { T_TEMP = 1, T_IN, T_CONST };
 enum { R_OUT = 16, R_CC = 32 /* its two flags */, R_S0, R_S1, R_S2, R_P /* .. one for each level of conditions */, P_MAX = 9 };
 #define ID 0x1B
 typedef struct { uint8_t type, swz, neg; int8_t rel; int16_t idx; } S;
-typedef struct { VpCode *o; const uint32_t *prog, *swz, *reg; int level, aL, steps, cc_ok; } B;
+typedef struct { VpCode *o; const uint32_t *prog, *swz, *reg; int level, aL, steps, cc_ok; const VpIn *in; uint32_t used; int8_t out[16], att[16]; int outs, atts; } B;
 static S sr(int type, int idx, int swz) { S s = { (uint8_t)type, (uint8_t)swz, 0, -1, (int16_t)idx }; return s; }
 static S tmp(int i, int swz) { return sr(T_TEMP, i, swz); }
 static S k(int c) { return sr(T_CONST, VPC_K, c * 0x55); }
@@ -45,7 +45,7 @@ static int guard(B *b) {
 }
 static S src(B *b, uint32_t i, uint32_t swz, uint32_t neg, uint32_t rel) {
     S s;
-    if (i < 16) { s = sr(T_IN, i, swz); b->o->inputs |= 1u << i; }
+    if (i < 16) { b->used |= 1u << i; if (b->att[i] >= 0) s = tmp(b->att[i], swz); else { s = sr(T_IN, i, swz); b->o->inputs |= 1u << i; } }
     else if (i < 32) s = tmp(i - 16, swz);
     else { s = sr(T_CONST, i - 32, swz); if (rel == 3) s.idx += b->aL; else if (rel) s.rel = rel - 1; if (s.idx > 95) { s = k(1); } }
     s.neg = neg; return s;
@@ -61,6 +61,17 @@ static void legal(B *b, S *s, int n) {
     // attribute 0 is also what stands in an unused place, so it cannot go with another one
 }
 static int run(B *b, uint32_t pc, uint32_t end, int depth);
+// results take temporaries from 16 up as they are met, attributes that need putting right from 31 down
+static int result(B *b, int i) { if (b->out[i] < 0) { b->out[i] = R_OUT + b->outs++; if (b->outs + b->atts > 16) b->o->why = "too many registers"; } return b->out[i]; }
+static void attributes(B *b, uint32_t used) {
+    for (int i = 0; i < 16; i++) {
+        const VpIn *v = &b->in[i]; if (!(used >> i & 1) || !v->n) continue;
+        int t = 31 - b->atts++, m = 15 & ~(15 >> v->n); b->o->inputs |= 1u << i; op1(b, MOV, t, m, sr(T_IN, i, v->swz), 0);
+        if (v->sign) { op2(b, SGE, R_S0, m, tmp(t, ID), sr(T_CONST, VPC_BYTE, 0), 0); mad(b, t, m, tmp(R_S0, ID), sr(T_CONST, VPC_BYTE, 0x55), tmp(t, ID), 0); }
+        if (m != 15) op1(b, MOV, t, 15 & ~m, sr(T_CONST, VPC_K, 1), 0);      // 0 0 0 1
+        b->att[i] = t;
+    }
+}
 // what a condition says, as 1 or 0 in R_S2.x
 static void cond(B *b, uint32_t ins) {
     int rx = ins >> 25 & 1, ry = ins >> 24 & 1, op = ins >> 22 & 3;
@@ -108,7 +119,7 @@ static int run(B *b, uint32_t pc, uint32_t end, int depth) {
                 s[1] = one ? s[0] : src(b, inv ? ins >> 7 & 127 : ins >> 7 & 31, d >> 14 & 255, d >> 13 & 1, inv ? rel : 0);
             }
             legal(b, s, three ? 3 : 2);
-            int m = d & 15, r = dest < 16 ? R_OUT + dest : dest - 16, g = guard(b); pc++;
+            int m = d & 15, r = op == 0x12 || cmp ? 0 : dest < 16 ? result(b, dest) : (int)dest - 16, g = guard(b); pc++;
             if (three) { mad(b, r, m, s[0], s[1], s[2], g); continue; }
             if (cmp) { compare(b, s[0], s[1], ins >> 24 & 7, 8, g); S x = s[0], y = s[1]; compare(b, x, y, ins >> 21 & 7, 4, g); continue; }
             switch (op) {
@@ -152,29 +163,38 @@ static int run(B *b, uint32_t pc, uint32_t end, int depth) {
     }
     return b->o->why != 0;
 }
-int vp_build(VpCode *o, const uint32_t *prog, const uint32_t *swz, const uint32_t *reg, uint32_t want) {
-    memset(o, 0, sizeof *o); B b = { o, prog, swz, reg, 0, 0, 0, 0 };
-    run(&b, reg[0x2BA] & 0xffff, 4096, 0); if (o->why) return 0;
+int vp_build(VpCode *o, const uint32_t *prog, const uint32_t *swz, const uint32_t *reg, uint32_t want, const VpIn in[16]) {
+    B b; uint32_t used = 0;
+    for (int pass = in ? 0 : 1; pass < 2; pass++) {     // once to see which attributes it reads
+        memset(o, 0, sizeof *o); memset(&b, 0, sizeof b); b.o = o; b.prog = prog; b.swz = swz; b.reg = reg; b.in = in; memset(b.out, -1, 16); memset(b.att, -1, 16);
+        if (pass && in) attributes(&b, used);
+        run(&b, reg[0x2BA] & 0xffff, 4096, 0); if (o->why) return 0;
+        used = b.used;
+    }
     // where each of the 24 values that leave the program is: a component of one of its outputs, -1 for none
     int8_t at[24]; memset(at, -1, sizeof at);
     for (int i = 0, n = 0; i < 16 && n < (int)(reg[0x4F] & 7); i++) if (reg[0x2BD] >> i & 1) { uint32_t m = reg[0x50 + n++]; for (int c = 0; c < 4; c++) { uint32_t s = m >> (8 * c) & 31; if (s < 24) at[s] = i * 4 + c; } }
-    static const int8_t from[6][4] = { { 0, 1, 2, 3 }, { 8, 9, 10, 11 }, { 12, 13, 14, 15 }, { 22, 23, 16, -1 }, { 4, 5, 6, 7 }, { 18, 19, 20, -1 } };
-    static const uint8_t bit[6] = { 0, VPO_COL, VPO_UV01, VPO_UV2, VPO_QUAT, VPO_VIEW }, result[6] = { 0, 1, 7, 8, 9, 10 };
+    static const int8_t from[6][4] = { { 0, 1, 2, 3 }, { 8, 9, 10, 11 }, { 12, 13, 14, 15 }, { 22, 23, 16, 2 }, { 4, 5, 6, 7 }, { 18, 19, 20, 3 } };
+    static const uint8_t bit[6] = { 0, VPO_COL, VPO_UV01, VPO_UV2, VPO_QUAT, VPO_VIEW }, goes[6] = { 0, 1, 7, 8, 9, 10 };
     for (int v = 0; v < 6; v++) {
         if (v && !(want & bit[v])) continue;
         uint32_t left = 15;                 // gathered in R_S0, a move for each output it comes from
         while (left) {
             int c = 0; while (!(left >> (3 - c) & 1)) c++;
-            int f = from[v][c], a = f < 0 ? -1 : at[f], one = f == 3 || f == 11 || (f < 0 && v == 3), m = 0, sw = 0;
-            for (int j = c; j < 4; j++) { int fj = from[v][j], aj = fj < 0 ? -1 : at[fj]; if (!(left >> (3 - j) & 1)) continue;
+            int f = from[v][c], a = at[f], one = f == 3 || f == 11, m = 0, sw = 0;
+            for (int j = c; j < 4; j++) { int aj = at[from[v][j]]; if (!(left >> (3 - j) & 1)) continue;
                 if (a < 0 ? j == c : aj >= 0 && aj / 4 == a / 4) { m |= 8 >> j; sw |= (a < 0 ? 0 : aj & 3) << (6 - 2 * j); } }
-            op1(&b, MOV, R_S0, m, a < 0 ? k(one) : tmp(R_OUT + a / 4, sw), 0); left &= ~m;
+            op1(&b, MOV, R_S0, m, a < 0 ? k(one) : tmp(result(&b, a / 4), sw), 0); left &= ~m;
         }
         if (!v) { for (int r = 0; r < 4; r++) put(&b, DP4, 0, 1, 0, 8 >> r, tmp(R_S0, ID), sr(T_CONST, VPC_FIX + r, ID), none(), 0); continue; }
         if (v == 1) { op2(&b, MAX, R_S0, 15, tmp(R_S0, ID), minus(tmp(R_S0, ID)), 0); op2(&b, MIN, R_S0, 15, tmp(R_S0, ID), k(1), 0); }
-        put(&b, MOV, 0, 1, result[v], 15, tmp(R_S0, ID), none(), none(), 0);
-        o->outputs |= v == 1 ? 1u : 1u << (14 + result[v] - 7);
+        put(&b, MOV, 0, 1, goes[v], 15, tmp(R_S0, ID), none(), none(), 0);
+        o->outputs |= v == 1 ? 1u : 1u << (14 + goes[v] - 7);
     }
     if (o->why) return 0;
     o->w[o->n - 1][3] |= 1; return 1;
+}
+void vp_copy(VpCode *o) {
+    memset(o, 0, sizeof *o); B b; memset(&b, 0, sizeof b); b.o = o; put(&b, MOV, 0, 1, 0, 15, sr(T_IN, 0, ID), none(), none(), 0); put(&b, MOV, 0, 1, 7, 15, sr(T_IN, 8, ID), none(), none(), 0);
+    o->inputs = 1 | 1 << 8; o->outputs = 1 << 14; o->w[o->n - 1][3] |= 1;
 }
