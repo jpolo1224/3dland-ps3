@@ -16,7 +16,8 @@ void rsx_aside(u32 *to) { kept = rsx_at; rsx_at = to; }
 u32 *rsx_aside_end(void) { u32 *e = rsx_at; rsx_at = kept; kept = 0; return e; }
 void rsx_submit(void) { if (!kept) TOOLKIT(rsxFlushBuffer(ctx)); }
 static u32 put_label(void) { u32 *a = kept ? rsx_at : 0; if (a) rsx_at = kept; TOOLKIT(rsxSetWriteBackendLabel(ctx, LABEL, ++label); rsxFlushBuffer(ctx)); if (a) { kept = rsx_at; rsx_at = a; } return label; }
-static void wait_label(u32 v) { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(LABEL); while ((s32)(*l - v) < 0) sysUsleep(50); }
+uint64_t rsx_waited, rsx_flip_waited;
+static void wait_label(u32 v) { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(LABEL); if ((s32)(*l - v) >= 0) return; u64 t = k_tb(); while ((s32)(*l - v) < 0) sysUsleep(50); rsx_waited += k_tb() - t; }
 void rsx_finish(void) { wait_label(put_label()); }
 static void next_segment(int first) {
     int next = (now + 1) % SEGMENTS; if (!first) segment_label[now] = put_label();
@@ -67,7 +68,7 @@ void rsx_target(u32 c, u32 pitch, u32 d, u32 dpitch, u32 w, u32 h, int samples) 
 u32 rsx_back(void) { return colour[back]; }
 int rsx_flipping(void) { return flipping && gcmGetFlipStatus(); }
 void rsx_show(void) {
-    if (flipping) while (gcmGetFlipStatus()) sysUsleep(100);
+    if (flipping && gcmGetFlipStatus()) { u64 t = k_tb(); while (gcmGetFlipStatus()) sysUsleep(100); rsx_flip_waited += k_tb() - t; }
     gcmResetFlipStatus(); TOOLKIT(gcmSetFlip(ctx, back); rsxFlushBuffer(ctx); gcmSetWaitFlip(ctx)); flipping = 1; back ^= 1;
 }
 void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; }

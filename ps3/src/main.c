@@ -35,7 +35,7 @@ int main(void) {
     while (!quit && !game_ends) {
         next += 16667; u64 now = k_us(); if (next > now) sysUsleep(next - now); else if (now - next > 100000) next = now;
         input_update(); if (menu_open) gsp_redraw(); else gsp_vblank(); sysUtilCheckCallback();
-        if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n == 60) { n = 0; gpu_status(); } }
+        if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n % 10 == 0) gpu_times(); if (n == 60) { n = 0; gpu_status(); } }
     }
     k_log("closed"); if (game_ends == 2) sysProcessExitSpawn2("/dev_hdd0/game/SM3LPS301/USRDIR/EBOOT.BIN", 0, 0, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
     sysProcessExit(0); return 0;

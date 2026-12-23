@@ -7,6 +7,7 @@ void rsx_room(void);                                // room for 8192 words
 void rsx_submit(void); void rsx_finish(void);
 void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depth_pitch, uint32_t w, uint32_t h, int samples /* 1, 2, 4 */);
 uint32_t rsx_back(void); void rsx_show(void); int rsx_flipping(void);
+extern uint64_t rsx_waited, rsx_flip_waited;          // for the RSX to be done, for the screen (k_tb)
 int rsx_mode(uint32_t lines);                       // 720 or 1080, where the television takes it; 0: as it was
 void rsx_next(void);                                // a new frame: the other half of the ring, once the chip is done with it
 int rsx_fits(uint32_t bytes);                       // without starting the ring over

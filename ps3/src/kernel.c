@@ -60,23 +60,23 @@ static KThread *best(void) {
     for (int i = 0; i < MAX_THREADS; i++) { KThread *t = &threads[i]; if (t->state == T_READY && (!b || t->prio < b->prio || (t->prio == b->prio && (s32)(t->seq - b->seq) < 0))) b = t; }
     return b;
 }
-volatile int k_paused;
+volatile int k_paused; u64 k_ran; static u64 ran_from;
 static void pick(void) {                          // nobody runs: the next one does
     if (running || k_paused) return;
     KThread *b = best(); if (!b) return;
-    b->state = T_RUNNING; b->stop = 0; running = b; sysLwCondSignal(&b->go);
+    b->state = T_RUNNING; b->stop = 0; running = b; ran_from = k_tb(); sysLwCondSignal(&b->go);
 }
 static void ready(KThread *t) {                   // it can run again
     t->state = T_READY; t->seq = ++seq;
     if (running && running->prio > t->prio) running->stop = 1;
     pick();
 }
-static void leave(KThread *t, int state) { t->state = state; if (running == t) { running = 0; pick(); } }
+static void leave(KThread *t, int state) { t->state = state; if (running == t) { k_ran += k_tb() - ran_from; running = 0; pick(); } }
 static void turn(KThread *t) { while (t->state != T_RUNNING) sysLwCondWait(&t->go, 0); }
 static void yield_to_better(KThread *t) {
     KThread *b = best(); t->stop = 0;
     if (!b || b->prio >= t->prio) return;
-    t->seq = seq - 0x40000000; t->state = T_READY; running = 0; pick(); turn(t);   // first in line among its equals
+    t->seq = seq - 0x40000000; t->state = T_READY; k_ran += k_tb() - ran_from; running = 0; pick(); turn(t);   // first in line among its equals
 }
 void k_outside(KThread *t) { lock(); leave(t, T_OUTSIDE); unlock(); }
 void k_inside(KThread *t) { lock(); ready(t); turn(t); unlock(); }

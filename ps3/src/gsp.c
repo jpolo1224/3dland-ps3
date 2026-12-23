@@ -99,10 +99,10 @@ static void worker(void *p) {
     (void)p; gpu_init(); lock();
     for (;;) {
         u32 w[8], *list;
-        if (show) { show = again = 0; unlock(); gpu_show(screens[0].addr, screens[1].addr); lock(); }
+        if (show) { show = again = 0; unlock(); u64 t = k_tb(); gpu_show(screens[0].addr, screens[1].addr); gpu_worked(k_tb() - t); lock(); }
         else if (again) { again = 0; unlock(); gpu_redraw(); lock(); }
         if (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) { unlock(); int soon = gpu_waits(); lock(); if (!asked) sysLwCondWait(&work, soon ? 1000 : 0); } continue; }
-        busy = 1; unlock(); int irq = run(w, list); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
+        busy = 1; unlock(); u64 t = k_tb(); int irq = run(w, list); gpu_worked(k_tb() - t); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
     }
 }
 void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {

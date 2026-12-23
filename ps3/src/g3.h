@@ -99,6 +99,8 @@ void k_inside(struct KThread *t);
 int k_index(struct KThread *t);
 Cpu *k_cpu(struct KThread *t);
 u32 k_tls(struct KThread *t);
+static inline u64 k_tb(void) { u64 t; do __asm__ volatile("mftb %0" : "=r"(t)); while (!(u32)t); return t; }   // 79.8 a microsecond
+extern u64 k_ran;                          // how long the game's own code ran (k_tb)
 u64 k_us(void);                            // microseconds since the start
 u64 k_ticks(void);                         // the 3DS's clock, 268 MHz
 void k_report(void);                       // what every thread is doing
@@ -120,7 +122,7 @@ void input_update(void);
 void k_pause(int on); extern volatile int k_paused;       // the game's threads stop at their next system call
 void gsp_redraw(void);                      // the picture again, with what is over it
 int gpu_waits(void); void gpu_redraw(void); int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format); extern u32 g_frames;
-void gpu_init(void); void gpu_show(u32 top, u32 bottom); void gpu_status(void);
+void gpu_init(void); void gpu_show(u32 top, u32 bottom); void gpu_status(void); void gpu_times(void); void gpu_worked(u64 t);
 void gpu_list(const u32 *words, u32 va, u32 bytes);
 void gpu_fill(u32 from, u32 to, u32 value, u32 control);
 void gpu_transfer(u32 in, u32 out, u32 in_dim, u32 out_dim, u32 flags);

@@ -122,14 +122,15 @@ static void lone_ones(Frame *n, const Frame *p) {       // a pair far out of lin
 }
 int interp_match(void) {
     Frame *n = now; const Frame *p = was; for (int i = 0; i < n->n; i++) { IDraw *d = &n->d[i]; uint32_t h = 2166136261u; for (int k = 0; k < 6; k++) h = (h ^ d->key[k]) * 16777619u; d->hash = h; d->match = -1; d->alike = d->nth = d->placed = d->has_change = d->cam_row = 0; }
-    for (int i = 0; i < n->n; i++) for (int k = 0; k < n->n; k++) if (n->d[k].hash == n->d[i].hash) { n->d[i].alike++; n->d[i].nth += k < i; n->d[i].placed |= (n->d[k].own[0] & 7u << PLACE) != 0; }
+    static uint32_t here[INTERP_MOST], there[INTERP_MOST]; for (int i = 0; i < n->n; i++) here[i] = n->d[i].hash; for (int k = 0; k < p->n; k++) there[k] = p->d[k].hash;     // a draw is large: these stay near
+    for (int i = 0; i < n->n; i++) for (int k = 0; k < n->n; k++) if (here[k] == here[i]) { n->d[i].alike++; n->d[i].nth += k < i; n->d[i].placed |= (n->d[k].own[0] & 7u << PLACE) != 0; }
     find_particles(n); cam_ok = cam_smooth = 0; int ok = have && p->n;
     if (ok) {
         match_particles(n, p); find_camera(n, p); memset(used, 0, PARTS); npairs = 0;
         for (int i = 0, j = 0; i < n->n; i++) {
             const IDraw *d = &n->d[i]; int best = -1; float least = 0;
             for (int k = j > 32 ? j - 32 : 0; k < p->n && k < j + 64; k++) {
-                const IDraw *e = &p->d[k]; if (d->hash != e->hash || memcmp(d->key, e->key, sizeof d->key)) continue;
+                if (here[i] != there[k]) continue; const IDraw *e = &p->d[k]; if (memcmp(d->key, e->key, sizeof d->key)) continue;
                 if (!d->depth && d->alike == e->alike && d->nth != e->nth) continue;       // the interface's pieces keep their order
                 float s = pair_apart(d, e); add(i, k, s); if (best < 0 || s < least) { best = k; least = s; if (s == 0) break; }
             }
