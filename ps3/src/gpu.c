@@ -284,7 +284,8 @@ static void draw_state(int layer) {
 // second once more before that, half way from the frame before
 typedef struct { u32 at, n; float rest[6][4]; float (*cf)[4]; } Kept;
 static struct { u32 *buf, used, turn; int n, from, on, whole; } rec;   // from: those before it have been sent
-static int keeping;      // one is being put in rec static Kept kept[INTERP_MOST];
+static int keeping;      // one is being put in rec
+static Kept kept[INTERP_MOST];
 enum { REC_WORDS = 384 << 10 };
 static int part = 2 /* 0 the upper screen, 1 its other eye, 2 after that */, touching; static struct { u32 top, bottom; int on; } soon;
 static void forget(void) { memset(known, 0, sizeof known); memset(sent_known, 0, sizeof sent_known); }
