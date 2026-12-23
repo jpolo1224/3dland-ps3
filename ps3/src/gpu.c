@@ -283,25 +283,27 @@ static void draw_state(int layer) {
 // ---- the upper screen's draws are kept until all of them are there, then sent once as they are, and at 60 pictures a
 // second once more before that, half way from the frame before
 typedef struct { u32 at, n; float rest[6][4]; float (*cf)[4]; } Kept;
-static struct { u32 *buf, used, turn; int n, on, whole; } rec; static Kept kept[INTERP_MOST];
+static struct { u32 *buf, used, turn; int n, from, on, whole; } rec;   // from: those before it have been sent
+static int keeping;      // one is being put in rec static Kept kept[INTERP_MOST];
 enum { REC_WORDS = 384 << 10 };
 static int part = 2 /* 0 the upper screen, 1 its other eye, 2 after that */, touching; static struct { u32 top, bottom; int on; } soon;
 static void forget(void) { memset(known, 0, sizeof known); memset(sent_known, 0, sizeof sent_known); }
 static void next_frame(void) { rsx_next(); frame++; free_old(); hd_tick(frame); }
 static void play(int middle) {
     static float cf[96][4]; memset(sent_known, 0, sizeof sent_known);
-    for (int i = 0; i < rec.n; i++) {
+    for (int i = middle ? 0 : rec.from; i < rec.n; i++) {
         Kept *k = &kept[i]; rsx_room(); const float (*c)[4] = (const float (*)[4])k->cf; if (middle) { interp_middle(i, cf); c = (const float (*)[4])cf; }
         constants(0, c, 96); constants(VPC_K, (const float (*)[4])k->rest, 6); memcpy(rsx_at, rec.buf + k->at, k->n * 4); rsx_at += k->n;
     }
 }
+static void empty(void) { rec.n = rec.from = 0; rec.used = 0; interp_forget(); interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0; }
 static void play_plain(void) {                  // before all of them are there: something has to make room
-    if (!rec.on || !rec.n) return; play(0); rec.n = 0; rec.used = 0; rec.whole = 0; interp_forget(); interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
+    rec.whole = 0; if (!rec.on || rec.from == rec.n) return; u32 *here = keeping ? rsx_aside_end() : 0; play(0); rec.from = rec.n; if (here) rsx_aside(here); else empty();
 }
 static void start_top(void) {
     next_frame(); part = 0; touching = 0; if (!set[S_FPS60] || rec.on) return;
     if (!rec.buf) { rec.buf = memalign(16, REC_WORDS * 4); if (!rec.buf || !interp_open()) k_fatal("no memory for 60 pictures a second"); }
-    rec.on = rec.whole = 1; rec.n = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
+    rec.on = rec.whole = 1; rec.n = rec.from = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
 }
 static void gpu_soon(void);
 static void draw(int kind) {
@@ -331,7 +333,7 @@ static void draw(int kind) {
     u32 most = count * 2 + 32768 + 25 * 1024 + FP_WORDS * 4; if (kind == 2) most += count * 192; else { for (int l = 0; l < 12; l++) most += n * (R[0x205 + 3 * l] >> 16 & 255) + 256; most += n * 64; }
     if (keep && (rec.n == INTERP_MOST || rec.used + 8192 > REC_WORDS || !rsx_fits(most + (512 << 10)))) play_plain();
     if (keep) { k = &kept[rec.n]; id = interp_new(); if (!id) keep = 0; }
-    if (keep) { rsx_aside(rec.buf + rec.used); k->at = rec.used; }
+    if (keep) { rsx_aside(rec.buf + rec.used); k->at = rec.used; } keeping = keep;
     if (!bind_target(what)) goto lost;
     VpIn in[16]; if (kind == 2) { memset(in, 0, sizeof in); memset(attr, 0, sizeof attr); nattr = 0; } else read_layout(in);
     Fp *f = find_fp(); const FpKey *key = &fps[last_fp].k; Vp *v = find_vp(in, f->vary); if (f->bad || v->bad) goto lost;
@@ -358,13 +360,13 @@ static void draw(int kind) {
     for (u32 at = 0; at < count;) { u32 m = (count - at + 255) / 256; if (m > 1000) m = 1000; rsx_word(0x40000000 | m << 18 | reg); while (m--) { u32 q = count - at < 256 ? count - at : 256; rsx_word((q - 1) << 24 | at); at += q; } }
     rsx_reg(NV40TCL_BEGIN_END, 0);
     if (!keep) return;
-    k->n = rsx_aside_end() - (rec.buf + rec.used); if (k->n > 7600) k_fatal("a draw of %u words", k->n);
+    keeping = 0; k->n = rsx_aside_end() - (rec.buf + rec.used); if (k->n > 7600) k_fatal("a draw of %u words", k->n);
     rec.used += k->n; rec.n++; memcpy(k->rest, rest, sizeof rest); k->cf = id->cf;
     memcpy(id->cf, pica.cf, sizeof id->cf); memcpy(id->own, pica.own, 12); memset(pica.own, 0, 12);
     id->key[0] = kind == 2 ? 0x10000 | R[0x2BA] : R[0x2BA] & 0xffff; id->key[1] = R[0x203]; id->key[2] = R[0x227]; id->key[3] = count; id->key[4] = R[0x80] & 7 ? R[0x85] : 0; id->key[5] = R[0x11D];
     id->depth = R[0x107] & 1; id->writes = R[0x107] >> 12 & 1; id->stencil = R[0x105] & 1; id->still = what == TOP && single && top_still(); return;
 lost:
-    dropped++; if (keep) { rsx_aside_end(); interp_undo(); forget(); target_set = 0; }
+    dropped++; keeping = 0; if (keep) { rsx_aside_end(); interp_undo(); forget(); target_set = 0; }
 }
 void pica_draw(int indexed) { draw(indexed); }
 void pica_draw_imm(void) { draw(2); }
