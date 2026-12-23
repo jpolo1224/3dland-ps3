@@ -240,7 +240,7 @@ static void draw_state(void) {
     if (R[0x65] & 3) { int a = R[0x66] & 0x3ff, b = R[0x66] >> 16 & 0x3ff, c = (R[0x67] & 0x3ff) + 1, d = (R[0x67] >> 16 & 0x3ff) + 1; if (a > x0) x0 = a; if (b > y0) y0 = b; if (c < x1) x1 = c; if (d < y1) y1 = d; }
     if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
     if (turned) scissor((colour->h - y1) * SCALE, (colour->w - x1) * SCALE, (y1 - y0) * SCALE, (x1 - x0) * SCALE); else scissor(x0 * SCALE, y0 * SCALE, (x1 - x0) * SCALE, (y1 - y0) * SCALE);
-    u32 cull = R[0x40] & 3; state(NV40TCL_CULL_FACE_ENABLE, cull == 1 || cull == 2); if (cull == 1 || cull == 2) state(NV40TCL_CULL_FACE, (cull == 1) == turned ? 0x404 : 0x405);
+    u32 cull = R[0x40] & 3; state(NV40TCL_CULL_FACE_ENABLE, cull == 1 || cull == 2); if (cull == 1 || cull == 2) state(NV40TCL_CULL_FACE, (cull == 1) == turned ? 0x405 : 0x404);
     u32 om = R[0x107], on = R[0x114] & 3 || R[0x115] & 3, bl = R[0x101], sf = R[0x105], so = R[0x106];
     int test = on && om & 1, write = on && om >> 12 & 1 && R[0x115] & 2; state(NV40TCL_DEPTH_TEST_ENABLE, test || write); state(NV40TCL_DEPTH_FUNC, test ? compare[om >> 4 & 7] : 0x207); state(NV40TCL_DEPTH_WRITE_ENABLE, write);
     int st = on && sf & 1 && (R[0x116] & 3) == 3; state(NV40TCL_STENCIL_FRONT_ENABLE, st);
