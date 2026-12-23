@@ -16,7 +16,6 @@ void input_update(void) {
     if (d.len > 0) {
         if (d.BTN_CROSS) b |= A; if (d.BTN_CIRCLE) b |= B; if (d.BTN_SQUARE) b |= Y; if (d.BTN_TRIANGLE) b |= X; if (d.BTN_START) b |= START; if (d.BTN_SELECT) b |= SELECT;
         if (d.BTN_L1 || d.BTN_L2) b |= L; if (d.BTN_R1 || d.BTN_R2) b |= R; if (d.BTN_RIGHT) b |= RIGHT; if (d.BTN_LEFT) b |= LEFT; if (d.BTN_UP) b |= UP; if (d.BTN_DOWN) b |= DOWN;
-        { static int was; if (d.BTN_L3 && !was) cap_want = 1; was = d.BTN_L3; }
         float x = (float)d.ANA_L_H - 128.f, y = 128.f - (float)d.ANA_L_V, n = x * x + y * y;
         if (n > 24.f * 24.f) { float k = __builtin_sqrtf(n), g = (k - 24.f) / (120.f - 24.f); if (g > 1.f) g = 1.f; cx = (int)(x / k * g * 156.f); cy = (int)(y / k * g * 156.f); }
     }
