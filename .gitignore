@@ -1,0 +1,11 @@
+disc/
+ref/
+ext/
+out/
+build/
+*.cci
+*.3ds
+*.pkg
+*.elf
+.DS_Store
+__pycache__/
