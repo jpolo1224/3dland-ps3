@@ -8,6 +8,7 @@ enum { RCP = 2, RSQ = 4, LG2 = 13, EX2 = 14 };
 enum { T_TEMP = 1, T_IN, T_CONST };
 // temporaries: 0-15 the program's, 16-31 what it puts out, then ours
 enum { R_OUT = 16, R_CC = 32 /* its two flags */, R_S0, R_S1, R_S2, R_P /* .. one for each level of conditions */, P_MAX = 9 };
+_Static_assert(R_P + P_MAX <= 48, "the RSX has 48");
 #define ID 0x1B
 typedef struct { uint8_t type, swz, neg; int8_t rel; int16_t idx; } S;
 typedef struct { VpCode *o; const uint32_t *prog, *swz, *reg; int level, aL, steps, cc_ok; const VpIn *in; uint32_t used; int8_t out[16], att[16]; int outs, atts; } B;

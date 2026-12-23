@@ -437,7 +437,8 @@ void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
 // counts any more (programs and their numbers stay).
 static void fixed_state(void) {
     rsx_room(); memset(known, 0, sizeof known); target_set = 0;
-    state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF); for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);
+    state(NV40TCL_TRANSFORM_TIMEOUT, 0x0030FFFF);      // 48 temporaries to a vertex program, as ours use more than 32 (vp.c)
+    for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);
     for (int i = 0; i < 8; i++) { rsx_cmd(NV40TCL_VIEWPORT_CLIP_HORIZ(i), 2); rsx_word(4095u << 16); rsx_word(4095u << 16); }
     rsx_cmd(NV40TCL_DEPTH_RANGE, 2); rsx_word(fbits(0)); rsx_word(fbits(1)); state(NV40TCL_SHADE_MODEL, 0x1D01); state(NV40TCL_MRT_COLOR_MASK, 0); state(NV40TCL_ALPHA_TEST_ENABLE, 0); state(STENCIL_TWO_SIDED, 0); state(STENCIL_ON, 0);
     state(NV40TCL_DITHER_ENABLE, 0); state(NV40TCL_TWO_SIDE_LIGHT_EN, 0); state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0); state(NV40TCL_CLIP_PLANE_ENABLE, 0); state(NV40TCL_FRONT_FACE, 0x900);
