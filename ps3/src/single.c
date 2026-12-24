@@ -45,11 +45,28 @@ static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent,
 }
 // Most of the flat pieces are the same as a picture ago, and running their program for every corner took longer than all else
 // here: what they came to is kept.
-static struct { Mark m[4]; Box b[4]; uint32_t turn; } kept[256]; static struct { uint32_t of, seen[3]; } looks[64]; static unsigned nlooks; unsigned shade_runs, shade_kept;
-static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
+static struct { Mark m[4]; Box b[4]; uint32_t turn; } kept[256]; static struct { uint32_t of, seen[3], deep; } looks[64]; static unsigned nlooks; unsigned shade_runs, shade_kept, shade_deep, shade_corners; ShadeMost shade_most;
+// Three corners at different depths, or one behind the camera: not flat, whatever the others are.
+static int deep(const uint32_t *ids, uint32_t first, uint32_t n, int sent) {
+    float w0 = 1e30f, w1 = 0; for (int i = 0; i < 3; i++) {
+        uint32_t at = i == 0 ? 0 : i == 1 ? n / 2 : n - 1; float p[4], uv[2]; if (sent) shade_sent(at, p, uv); else shade_vertex(ids ? ids[at] : first + at, p, uv);
+        if (!(p[3] > 1e-6f)) return 1; if (p[3] < w0) w0 = p[3]; if (p[3] > w1) w1 = p[3]; if (w1 > w0 * 1.15f) return 1;
+    }
+    return 0;
+}
+static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int only_flat, Box *b) {
     if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (!sent) shade_begin();
     uint32_t range = n, of = ((pica.prog_version * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart if (ids) { uint32_t hi = 0; for (uint32_t i = 0; i < n; i++) if (ids[i] > hi) hi = ids[i]; range = hi - first + 1; }
-    unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); }
+    unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); looks[l].deep = 0; }
+    if (only_flat && looks[l].deep) {      // the last one that was drawn like this was not flat: likely this one is not either
+        if (deep(ids, first, n, sent)) {
+#ifdef KEEP_CHECK
+            Box c; shade_run(ids, first, n, sent, &c); extern unsigned kept_wrong, kept_deep; kept_deep++; kept_wrong += c.front && !(c.w1 > c.w0 * 1.15f);
+#endif
+            shade_deep++; b->front = 0; return 1;
+        }
+        looks[l].deep = 0;
+    }
     if (range > 4096) { shade_run(ids, first, n, sent, b); shade_runs++; return 1; }
     Mark m = shade_mark(first, range, sent, ids, n, looks[l].seen); int k = (m.a ^ m.b >> 9) & 255;
     for (int w = 0; w < 4; w++) if (kept[k].m[w].a == m.a && kept[k].m[w].b == m.b) {
@@ -59,7 +76,7 @@ static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, 
 #endif
         return 1;
     }
-    memset(shade_seen, 0, sizeof shade_seen); shade_run(ids, first, n, sent, b); shade_runs++; int more = 0; for (int i = 0; i < 3; i++) { more |= shade_seen[i] & ~looks[l].seen[i]; looks[l].seen[i] |= shade_seen[i]; }
+    memset(shade_seen, 0, sizeof shade_seen); shade_run(ids, first, n, sent, b); shade_runs++; shade_corners += n; if (n > shade_most.n) shade_most = (ShadeMost){ n, range, R[0x82], b->w0, b->w1, b->front }; if (!b->front || b->w1 > b->w0 * 1.15f) looks[l].deep = 1; int more = 0; for (int i = 0; i < 3; i++) { more |= shade_seen[i] & ~looks[l].seen[i]; looks[l].seen[i] |= shade_seen[i]; }
     if (more) { m = shade_mark(first, range, sent, ids, n, looks[l].seen); k = (m.a ^ m.b >> 9) & 255; }
     int w = kept[k].turn++ & 3; kept[k].m[w] = m; kept[k].b[w] = *b; return 1;
 }
@@ -97,7 +114,7 @@ static void make_groups(void) {         // pieces on one line belong together: "
     nnow = 0;
 }
 static int flat(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Place *p) {     // 0: not the interface, 1 placed, 3 left out
-    Box b; if (!shade_all(ids, first, n, sent, &b) || !b.front || b.w1 > b.w0 * 1.15f) return 0;
+    Box b; if (!shade_all(ids, first, n, sent, 1, &b) || !b.front || b.w1 > b.w0 * 1.15f) return 0;
     uint32_t dim = R[0x82], fmt = R[0x8E] & 15; int tex = R[0x80] & 1;
     if (tex && n <= 6 && b.x1 < 0 && b.y0 > .3f && ((dim == 0x400020 && fmt == 11 && key_of() == 0x64a44b66) || (dim == 0x200020 && fmt == 5 && key_of() == 0x257f31fa) || (dim == 0x80008 && fmt == 10 && key_of() == 0xdc38d7a7))) return 3;   // "3D"
     if (tex && n == 12 && dim == 0x400040 && fmt == 11 && b.x0 < -1.1f && b.x1 > 1.1f && b.y0 < -1.1f && b.y1 > 1.1f && key_of() == 0x93b139ce) return 3;      // the binoculars' edge
@@ -138,7 +155,7 @@ static int count(const uint32_t *l, int n) { int c = 0; for (int i = 0; i < nhad
 void touch_begin(void) { buttons_seen_begin(); nhad = any = item = nkeys = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
 int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
     uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
-    Box b; int there = shade_all(ids, first, n, sent, &b) && b.front;
+    Box b; int there = shade_all(ids, first, n, sent, 0, &b) && b.front;
     if (there) {        // not all of it is drawn with the touch screen's own view
         float vw = pica_f24(R[0x41]), vh = pica_f24(R[0x43]); int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
         if (vh == 200) item = 1;        // the stocked item's picture
