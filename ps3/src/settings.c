@@ -8,7 +8,7 @@ static const char *const off_on[] = { "Off", "On" }, *const lines[] = { "720p", 
 int set[S_COUNT];
 const Setting settings[S_COUNT] = {
     [S_VOLUME] = { "volume", "Volume", 0, 100, 5, 100, 0 }, [S_TWO_SCREENS] = { "two_screens", "3DS mode (both screens)", 0, 1, 1, 0, off_on },
-    [S_LINES] = { "resolution", "Resolution", 0, 1, 1, 0, lines }, [S_FPS60] = { "fps60", "Frame rate", 0, 1, 1, 1, rate }, [S_SHAPE] = { "shape", "Television", 0, 1, 1, 0, shape }, [S_AA] = { "antialiasing", "Anti-aliasing", 0, 2, 1, 0, edges },
+    [S_LINES] = { "resolution", "Resolution", 0, 1, 1, 0, lines }, [S_FPS60] = { "fps60", "Frame rate", 0, 1, 1, 0, rate }, [S_SHAPE] = { "shape", "Television", 0, 1, 1, 0, shape }, [S_AA] = { "antialiasing", "Anti-aliasing", 0, 2, 1, 0, edges },
     [S_BRIGHT] = { "brightness", "Brightness", 50, 150, 5, 100, 0 }, [S_CONTRAST] = { "contrast", "Contrast", 50, 150, 5, 100, 0 }, [S_COLOUR] = { "saturation", "Saturation", 0, 200, 10, 100, 0 },
     [S_ZOOM] = { "camera_zoom", "Camera zoom", 70, 150, 5, 100, 0 }, [S_FOG] = { "fog", "Fog", 0, 1, 1, 1, off_on }, [S_SHOW_FPS] = { "show_fps", "FPS counter", 0, 1, 1, 0, off_on },
     [S_HUD_ITEM] = { "hud_item", "Stocked item", 0, 4, 1, 1, item }, [S_HUD_NAME] = { "hud_name", "Course name", 0, 1, 1, 1, shown }, [S_HUD_MEDALS] = { "hud_medals", "Star medals", 0, 1, 1, 1, shown }, [S_HUD_LIVES] = { "hud_lives", "Lives", 0, 1, 1, 1, shown },
