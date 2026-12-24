@@ -1,7 +1,7 @@
 // The screen, the command buffer and graphics memory (rsx.c). Only the graphics thread uses these.
 #pragma once
 #include <stdint.h>
-extern uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn;    // where the next command goes; the screen's size; changes when the ring starts over
+extern uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn, rsx_pitch;    // where the next command goes; the screen's size; changes when the ring starts over
 int rsx_open(void);
 void rsx_room(void);                                // room for 8192 words
 void rsx_submit(void); void rsx_finish(void);

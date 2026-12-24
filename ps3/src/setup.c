@@ -46,7 +46,7 @@ static int look(const char *dir, int depth, int *left, char *found, int n) {
 }
 static void event(u64 status, u64 param, void *p) { (void)param; (void)p; if (status == SYSUTIL_EXIT_GAME) sysProcessExit(0); }
 static int screen(void) { static int up = -1; if (up < 0) { up = rsx_open(); if (up) sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, event, 0); } return up; }
-static void show(void) { rsx_room(); rsx_target(rsx_back(), rsx_w * 4, rsx_back(), rsx_w * 4, rsx_w, rsx_h, 1); rsx_cmd(NV40TCL_SCISSOR_HORIZ, 2); rsx_word(rsx_w << 16); rsx_word(rsx_h << 16); rsx_reg(NV40TCL_COLOR_MASK, 0x01010101); rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, 0); rsx_reg(NV40TCL_CLEAR_BUFFERS, 0xF0); rsx_show(); sysUtilCheckCallback(); }
+static void show(void) { rsx_room(); rsx_target(rsx_back(), rsx_pitch, rsx_back(), rsx_pitch, rsx_w, rsx_h, 1); rsx_cmd(NV40TCL_SCISSOR_HORIZ, 2); rsx_word(rsx_w << 16); rsx_word(rsx_h << 16); rsx_reg(NV40TCL_COLOR_MASK, 0x01010101); rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, 0); rsx_reg(NV40TCL_CLEAR_BUFFERS, 0xF0); rsx_show(); sysUtilCheckCallback(); }
 static volatile int answer; static void answered(msgButton b, void *p) { (void)p; answer = b == MSG_DIALOG_BTN_YES ? 1 : 2; }
 static int ask(const char *text, int question) {
     if (!screen()) return 0; answer = 0; show(); if (msgDialogOpen2(MSG_DIALOG_NORMAL | (question ? MSG_DIALOG_BTN_TYPE_YESNO : MSG_DIALOG_BTN_TYPE_OK), text, answered, 0, 0)) return 0;

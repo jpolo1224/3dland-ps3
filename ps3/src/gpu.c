@@ -519,7 +519,7 @@ static void paint_menu(float top, float squash) {
 static void compose_it(u32 top_at, u32 bottom_at, int middle) {
     const Surf *a = 0, *b = 0; for (int i = 0; i < npics; i++) { if (pics[i].addr == top_at && pics[i].mem) a = middle && mids[i].ready ? &mids[i] : &pics[i]; if (pics[i].addr == bottom_at && pics[i].mem) b = &pics[i]; }
     int hud = 0; for (int i = 0; i < npics; i++) if (pics[i].addr == top_at) hud = pics[i].hud;
-    rsx_room(); float W = rsx_w, H = rsx_h, squash = set[S_SHAPE] ? .75f : 1, top = H * (1 - squash) / 2; set_target(rsx_back(), W * 4, rsx_back(), W * 4, W, H, 1); target_set = 0;
+    rsx_room(); float W = rsx_w, H = rsx_h, squash = set[S_SHAPE] ? .75f : 1, top = H * (1 - squash) / 2; set_target(rsx_back(), rsx_pitch, rsx_back(), rsx_pitch, W, H, 1); target_set = 0;
     scissor(0, 0, W, H); state(NV40TCL_COLOR_MASK, 0x01010101); rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, 0); rsx_reg(NV40TCL_CLEAR_BUFFERS, 0xF0);
     if (!single) {                      // both side by side: the upper one 7 parts of 10 of the width, the lower one the rest
         float tw = W * .7f, th = tw * .6f, bw = W - tw, bh = bw * .75f, mid = H / 2 + th * squash / 2;
