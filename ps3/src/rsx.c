@@ -32,7 +32,7 @@ static int set_mode(u32 lines) {
     static const u32 modes[] = { VIDEO_RESOLUTION_1080, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_480, VIDEO_RESOLUTION_576 };
     for (int i = lines >= 1080 ? 0 : 1; i < 4; i++) {
         videoResolution r; if (videoGetResolutionAvailability(VIDEO_PRIMARY, modes[i], VIDEO_ASPECT_AUTO, 0) != 1 || videoGetResolution(modes[i], &r)) continue;
-        videoConfiguration c; memset(&c, 0, sizeof c); c.resolution = modes[i]; c.format = VIDEO_BUFFER_FORMAT_XRGB; c.aspect = VIDEO_ASPECT_AUTO; c.pitch = r.width * 4;
+        videoConfiguration c; memset(&c, 0, sizeof c); c.resolution = modes[i]; c.format = VIDEO_BUFFER_FORMAT_XRGB; c.aspect = VIDEO_ASPECT_AUTO; c.pitch = gcmGetTiledPitchSize(r.width * 4);     // as rsx_mode's screens are
         if (videoConfigure(VIDEO_PRIMARY, &c, NULL, 0)) continue;
         rsx_w = r.width; rsx_h = r.height; return 1;
     }
