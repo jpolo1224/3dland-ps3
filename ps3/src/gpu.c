@@ -27,7 +27,7 @@ static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
 #define R pica.reg
 static u64 spent_marks, spent_match, spent_vertices, sent_bytes;
 // where the drawing's own time goes, part by part
-enum { S_READ, S_TARGET, S_PROGRAMS, S_TEXTURES, S_TABLES, S_SEND, S_VERTICES, S_KEEP, S_AGAIN, S_MIDDLE, S_COPIES, S_SHOW, S_PARTS };
+enum { S_READ, S_TARGET, S_PROGRAMS, S_TEXTURES, S_TABLES, S_SEND, S_VERTICES, S_KEEP, S_AGAIN, S_MIDDLE, S_COPIES, S_SHOW, S_FLAT, S_PARTS };
 static u64 part_time[S_PARTS], part_from; static u32 part_now = S_READ, tables_sent;
 static void into(u32 p) { u64 t = k_tb(); part_time[part_now] += t - part_from; part_from = t; part_now = p; }
 static u32 frame, between, lists, draws, dropped, shows, textures, texture_bytes, decodes, slow; static int ready;
@@ -371,9 +371,9 @@ static void draw_it(int kind) {
         first = lo; n = hi - lo + 1;
     }
     float fix[2][4] = { { 0, 1, 0, 0 }, { 1, 0, 0, 0 } };
-    if (what == TOP && single && !top_draw(kind == 1 ? ids : 0, first, count, kind == 2, fix)) return;
+    into(S_FLAT); if (what == TOP && single && !top_draw(kind == 1 ? ids : 0, first, count, kind == 2, fix)) return;
     if (what == TOUCH) { int there = touch_draw(kind == 1 ? ids : 0, first, count, kind == 2, &restart); if (restart) { touch_c.clear = touch_z.clear = 1; } if (!there) return; }
-    draws++; rsx_room();
+    into(S_TARGET); draws++; rsx_room();
     int keep = rec.on && what != TOUCH; Kept *k = 0; IDraw *id = 0;
     u32 most = count * 2 + 32768 + 25 * 1024 + FP_WORDS * 4; if (kind == 2) most += count * 192; else { for (int l = 0; l < 12; l++) most += n * (R[0x205 + 3 * l] >> 16 & 255) + 256; most += n * 64; }
     if (keep && (rec.n == INTERP_MOST || rec.used + 8192 > REC_WORDS || !rsx_fits(most + (512 << 10)))) play_plain();
@@ -563,7 +563,7 @@ void gpu_times(void) {        // where the time of the last ten seconds went, fo
     for (int i = 0; i < 9; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
     k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
     static u64 then[S_PARTS]; static u32 t0, k0, r0; float q[S_PARTS]; extern unsigned shade_runs, shade_kept; for (int i = 0; i < S_PARTS; i++) { q[i] = (part_time[i] - then[i]) / 79800.f / f; then[i] = part_time[i]; }
-    k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f; flat draws %.1f known, %.1f worked out", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11], (shade_kept - k0) / f, (shade_runs - r0) / f); t0 = tables_sent; k0 = shade_kept; r0 = shade_runs;
+    k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f; flat draws %.1f: %.1f known, %.1f worked out", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], (float)(shade_kept - k0) / f, (float)(shade_runs - r0) / f); t0 = tables_sent; k0 = shade_kept; r0 = shade_runs;
 }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
