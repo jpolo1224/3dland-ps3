@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <sys/thread.h>
 #include <sys/tty.h>
+#include <sys/file.h>
 #include <sys/process.h>
 #include <sys/systime.h>
 #include <lv2/mutex.h>
@@ -23,12 +24,14 @@ u64 k_us(void) { return (tb() - tb0) * 10 / (TB_HZ / 100000); }
 #define TICK_HZ 268111856ull
 u64 k_ticks(void) { u64 t = tb() - tb0; return t / TB_HZ * TICK_HZ + t % TB_HZ * TICK_HZ / TB_HZ; }
 
-// ---- the log
+// ---- the log: also USRDIR/log.txt, which a player can send. A file that grew too long is left as it is
+static s32 log_file = -1; static u32 log_size;
+void k_log_open(void) { if (sysFsOpen("/dev_hdd0/game/SM3LPS301/USRDIR/log.txt", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &log_file, 0, 0)) log_file = -1; else sysFsChmod("/dev_hdd0/game/SM3LPS301/USRDIR/log.txt", 0666); }
 void k_log(const char *fmt, ...) {
     char b[600]; u32 w; u64 us = k_us(); int n = snprintf(b, sizeof b, "[%u.%03u] ", (u32)(us / 1000000), (u32)(us / 1000 % 1000));
     va_list v; va_start(v, fmt); n += vsnprintf(b + n, sizeof b - n - 2, fmt, v); va_end(v);
     if (n > (int)sizeof b - 2) n = sizeof b - 2;
-    b[n++] = '\n'; sysTtyWrite(1, b, n, &w);
+    b[n++] = '\n'; sysTtyWrite(1, b, n, &w); u64 wrote; if (log_file >= 0 && log_size < 2 << 20) { log_size += n; sysFsWrite(log_file, b, n, &wrote); }
 }
 void k_fatal(const char *fmt, ...) {
     char b[500]; va_list v; va_start(v, fmt); vsnprintf(b, sizeof b, fmt, v); va_end(v);

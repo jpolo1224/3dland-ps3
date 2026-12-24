@@ -21,8 +21,8 @@ u32 host_of(u32 pc) {
 }
 int main(void) {
     int there = memory_open(); if (there) k_init();
-    k_log("Super Mario 3D Land for PS3");
-    sysModuleLoad(SYSMODULE_FS); sysModuleLoad(SYSMODULE_IO); sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_system, 0);
+    sysModuleLoad(SYSMODULE_FS); k_log_open(); k_log("Super Mario 3D Land for PS3");
+    sysModuleLoad(SYSMODULE_IO); sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_system, 0);
     if (!there) { setup_say("The PS3 did not give the game its memory. Restart the console and try again."); return 1; }
     settings_load(); if (!setup_files()) return 0;
     if (fs_open_game("/dev_hdd0/game/SM3LPS301/USRDIR/game.cci")) return 1;
@@ -33,7 +33,7 @@ int main(void) {
     k_run_main(VA_IMAGE, prio);
     u64 next = k_us(), told = next;
     while (!quit && !game_ends) {
-        next += 16667; u64 now = k_us(); if (next > now) sysUsleep(next - now); else if (now - next > 100000) next = now;
+        next += 16667; u64 now = k_us(); while (next > now) { sysUsleep(next - now > 1000 ? 1000 : next - now); now = k_us(); if (now < next && !menu_open && gsp_late()) next = now; } if (now - next > 100000) next = now;
         input_update(); if (menu_open) gsp_redraw(); else gsp_vblank(); sysUtilCheckCallback();
         if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n % 10 == 0) gpu_times(); if (n == 60) { n = 0; gpu_status(); } }
     }

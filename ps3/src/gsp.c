@@ -2,6 +2,7 @@
 // which picture each screen shows. After 3DNewLand's native/runtime/gsp.c (GPL-3.0-or-later).
 #include "g3.h"
 #include <malloc.h>
+#include <stdio.h>
 #include <ppu-lv2.h>
 #include <lv2/mutex.h>
 #include <lv2/cond.h>
@@ -47,8 +48,21 @@ static int waiting(void) { int n = busy; if (sh()) for (int q = 0; q < nthreads;
 void gsp_vblank(void) {
     if (!have) return;
     lock(); int behind = waiting() > 8; unlock();
+    static int trace = -1; static u64 last; if (trace < 0) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/clock.txt", "r"); trace = f != 0; if (f) fclose(f); }
+    if (trace && sh() && times % 1200 < 60) { u64 t = k_us(); u32 p = 0; for (int i = 0; i < nthreads; i++) p |= *(volatile u32 *)P(sh() + 0x200 + 0x80 * i) >> 8 & 0xff; k_log("refresh +%u us: a picture %s, %d commands wait, %u taken", (u32)(t - last), p ? "is there" : "is not there", waiting(), g_frames); }
+    last = k_us(); times++;
     if (behind || !sh()) return;                 // the game keeps the pace of the graphics
     take_screen(0); take_screen(1); if (show) { lock(); asked = 1; sysLwCondSignal(&work); unlock(); } interrupt(IRQ_VBLANK_TOP); interrupt(IRQ_VBLANK_BOTTOM);
+}
+// The game shows a picture at every second refresh of its screen. On a clock that never waits, one that comes a little late
+// is only taken at the refresh after, and the next one is late from the start: 34 ms of work became 50. So the refresh comes
+// as soon as a late picture is there, and the clock goes on from it. Never early: two refreshes since the last one have passed.
+static u64 taken_at; static u32 taken, late, times;
+int gsp_late(void) {
+    if (!have || !sh()) return 0; u64 t = k_us(); if (taken != g_frames) { taken = g_frames; taken_at = t; return 0; }
+    if (t - taken_at < 33333 || t - taken_at > 200000) return 0;
+    int there = 0; for (int i = 0; i < nthreads; i++) there |= *(volatile u32 *)P(sh() + 0x200 + 0x80 * i) >> 8 & 0xff;
+    if (!there) return 0; lock(); int n = waiting(); unlock(); if (n > 8) return 0; late++; return 1;
 }
 void gsp_redraw(void) { if (!have) return; lock(); again = asked = 1; sysLwCondSignal(&work); unlock(); }
 int gsp_screen(int s, u32 *addr, u32 *stride, u32 *format) { *addr = screens[s].addr; *stride = screens[s].stride; *format = screens[s].format; return *addr != 0; }
@@ -135,4 +149,4 @@ void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {
     default: k_log("gsp::Gpu: request %08x is answered with nothing", cmd[0]); cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK;
     }
 }
-void gsp_status(void) { k_log("graphics: %u pictures, top screen changed %u times, bottom %u, %d commands wait", g_frames, swaps[0], swaps[1], have ? waiting() : 0); }
+void gsp_status(void) { k_log("graphics: %u pictures, top screen changed %u times, bottom %u, %d commands wait, %u refreshes for a late picture", g_frames, swaps[0], swaps[1], have ? waiting() : 0, late); }

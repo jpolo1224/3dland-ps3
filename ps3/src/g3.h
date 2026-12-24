@@ -57,6 +57,7 @@ typedef struct Cpu {
 // ---- glue.S
 void guest_enter(Cpu *c, u32 host);        // runs translated code until it returns
 // ---- log
+void k_log_open(void);
 void k_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void k_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2), noreturn));
 extern int g_trace;
@@ -113,7 +114,7 @@ void fs_user_handle(struct KThread *t, u32 *cmd, KObject *s);
 int  fs_open_game(const char *path);       // finds the program and the files in it; 0 when it is there
 int  fs_load_code(void);                   // puts the program in memory
 void gsp_handle(struct KThread *t, u32 *cmd, KObject *s);
-void gsp_vblank(void);
+void gsp_vblank(void); int gsp_late(void);
 void gsp_enqueue_hook(Cpu *c);
 void dsp_handle(struct KThread *t, u32 *cmd, KObject *s);
 void input_bind(KObject *shared, KObject *event);

@@ -7,9 +7,9 @@
 #include <rsx/rsx.h>
 #include <rsx/nv40.h>
 #include <sysutil/video.h>
-enum { LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255 };
+enum { LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255, SHOWN = 65 };
 uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn = 1;
-static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[2], ring_at[2], used; static int now = SEGMENTS - 1, flipping, half; static u32 half_label[2], *kept;
+static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[3], ring_at[2], used; static int now = SEGMENTS - 1, half; static u32 half_label[2], *kept;
 static u8 *ring[2];
 #define TOOLKIT(x) do { ctx->current = rsx_at; x; rsx_at = ctx->current; } while (0)
 void rsx_aside(u32 *to) { kept = rsx_at; rsx_at = to; }
@@ -44,18 +44,36 @@ int rsx_open(void) {                             // once: the screen that copies
     void *host = memalign(1 << 20, HOST); if (!host) return 0;
     rsxInit(&ctx, LIBRARY, HOST, host); if (!ctx) return 0;
     for (int i = 0; i < SEGMENTS; i++) { segment[i] = (u32 *)((u8 *)host + SEGMENT_START + i * SEGMENT); u32 o; rsxAddressToOffset(segment[i], &o); segment_at[i] = o; }
-    next_segment(1); gcmSetFlipMode(GCM_FLIP_VSYNC);
+    next_segment(1);
     for (int i = 0; i < 2; i++) if (!(ring[i] = rsx_alloc(RING, &ring_at[i]))) return 0;
     return open = rsx_mode(720);
 }
-static void *screen[2];
+// Which picture the television gets. A finished one waits here for the next refresh, and drawing goes on in another buffer
+// at once: with the chip itself waiting for the refresh, a picture that came a little late cost a whole one more.
+static void *screen[3]; static int nscreens; static volatile u32 busy[3], on_screen, flipping, flip_to, queue[8], shown, flips; static volatile u32 *finished; static u32 queued; static int have_back, stuck, handlers;
+static void on_flip(const u32 head) { (void)head; u32 was = on_screen; on_screen = flip_to; if (was != flip_to) busy[was] = 0; flipping = 0; flips++; }
+static void on_refresh(const u32 head) {
+    (void)head; if (!finished || flipping || shown == queued || (s32)(*finished - shown) <= 0) return;
+    u32 q = queue[(shown + 1) & 7]; if (gcmSetFlipImmediate(q & 7)) return;
+    flip_to = q >> 8; flipping = 1; shown++;
+}
+static int free_screen(void) { for (int i = 1; i <= nscreens; i++) { int b = (back + i) % nscreens; if (!busy[b]) return b; } return -1; }
+static void need_back(void) {                    // the console's own menu can keep the picture for itself: nothing waits for that twice
+    if (have_back) return; int b = free_screen(); u32 f = flips;
+    if (b < 0) { u64 t = k_tb(); for (int i = 0; (b = free_screen()) < 0 && i < (stuck ? 170 : 2500); i++) sysUsleep(100); rsx_flip_waited += k_tb() - t; if (flips != f) stuck = 0; }
+    if (b < 0) { stuck = 1; b = (on_screen + 1) % nscreens; }
+    back = b; have_back = 1;
+}
+static void all_shown(void) { for (int i = 0; i < 2500 && (shown != queued || flipping); i++) sysUsleep(100); }
 int rsx_mode(u32 lines) {
-    u32 w = rsx_w, h = rsx_h, at[2]; void *p[2]; if (w) { rsx_finish(); while (flipping && gcmGetFlipStatus()) sysUsleep(100); }
+    u32 w = rsx_w, h = rsx_h, at[3], n = lines >= 1080 ? 2 : 3; void *p[3]; if (w) { rsx_finish(); all_shown(); }
     if (!set_mode(lines)) return 0;
     if (rsx_w == w && rsx_h == h) return 1;
-    for (int i = 0; i < 2; i++) { p[i] = rsx_alloc(rsx_w * 4 * ((rsx_h + 63) & ~63), &at[i]); if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, rsx_w * 4 * rsx_h); }
-    for (int i = 0; i < 2; i++) { gcmSetDisplayBuffer(i, at[i], rsx_w * 4, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = p[i]; colour[i] = at[i]; }
-    gcmResetFlipStatus(); flipping = 0; k_log("the screen is %u x %u", rsx_w, rsx_h); return 1;
+    for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc(rsx_w * 4 * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i == 2) { n = 2; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, rsx_w * 4 * rsx_h); }
+    finished = 0;                  // the handlers do nothing meanwhile
+    for (u32 i = 0; i < 3; i++) { if (i < n) gcmSetDisplayBuffer(i, at[i], rsx_w * 4, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = i < n ? p[i] : 0; colour[i] = i < n ? at[i] : 0; busy[i] = !i; }
+    gcmSetFlipMode(GCM_FLIP_VSYNC); nscreens = n; on_screen = flip_to = back = 0; have_back = stuck = flipping = 0; { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(SHOWN); *l = shown = queued; finished = l; }
+    gcmResetFlipStatus(); if (!handlers) { gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } k_log("the screen is %u x %u, %u buffers", rsx_w, rsx_h, n); return 1;
 }
 // Written out here, as librsx's own does not write into memory of ours (rsx_aside)
 void rsx_target(u32 c, u32 pitch, u32 d, u32 dpitch, u32 w, u32 h, int samples) {
@@ -65,11 +83,13 @@ void rsx_target(u32 c, u32 pitch, u32 d, u32 dpitch, u32 w, u32 h, int samples) 
     rsx_cmd(NV40TCL_COLOR2_PITCH, 4); rsx_word(64); rsx_word(64); rsx_word(0); rsx_word(0); rsx_reg(NV40TCL_RT_ENABLE, GCM_SURFACE_TARGET_0); rsx_reg(NV40TCL_WINDOW_OFFSET, 0);
     rsx_cmd(NV40TCL_RT_HORIZ, 2); rsx_word(w << 16); rsx_word(h << 16); rsx_reg(NV40TCL_SHADER_WINDOW, 1 << 12 | h);
 }
-u32 rsx_back(void) { return colour[back]; }
-int rsx_flipping(void) { return flipping && gcmGetFlipStatus(); }
+u32 rsx_back(void) { need_back(); return colour[back]; }
+int rsx_flipping(void) { return !have_back && free_screen() < 0; }   // no buffer is free
 void rsx_show(void) {
-    if (flipping && gcmGetFlipStatus()) { u64 t = k_tb(); while (gcmGetFlipStatus()) sysUsleep(100); rsx_flip_waited += k_tb() - t; }
-    gcmResetFlipStatus(); TOOLKIT(gcmSetFlip(ctx, back); rsxFlushBuffer(ctx); gcmSetWaitFlip(ctx)); flipping = 1; back ^= 1;
+    need_back(); s32 id = -1; for (int i = 0; i < 2500; i++) { TOOLKIT(id = (s32)gcmSetPrepareFlip(ctx, back)); if (id >= 0 && id < 8) break; if (stuck) break; sysUsleep(100); }
+    if (id < 0 || id > 7) { rsx_submit(); have_back = 0; return; }      // no room among those that wait: this one is not shown
+    busy[back] = 1; queue[(queued + 1) & 7] = back << 8 | id; __asm__ volatile("lwsync" : : : "memory"); queued++;
+    TOOLKIT(rsxSetWriteBackendLabel(ctx, SHOWN, queued); rsxFlushBuffer(ctx)); have_back = 0;
 }
 void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; }
 int rsx_fits(u32 bytes) { return used + bytes <= RING; }
