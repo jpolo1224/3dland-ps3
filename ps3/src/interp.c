@@ -5,11 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
-#ifdef __PPU__
-#include <malloc.h>
-#else
-#define memalign(by, size) aligned_alloc(by, ((size) + (by) - 1) / (by) * (by))
-#endif
+#include "four.h"
+static inline V4 size_of(V4 v) { const I4 rest = { 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff }; return (V4)((I4)v & rest); }
+static inline V4 more(V4 a, V4 b) { return pick(b > a, b, a); }
+static inline V4 peak(V4 v) { v = more(v, TURN(v, 8)); return more(v, TURN(v, 4)); }        // the largest of the four, in each
+static inline V4 sum(V4 v) { v = v + TURN(v, 8); return v + TURN(v, 4); }
+static inline I4 whole4(V4 v) { const V4 m = ALL(12582912.f); return (v + m) - m == v; }
 // The library's fmaxf, isfinite and rintf hand each number over by way of memory, some 250 cycles a call on a PS3, and these
 // are asked for every number of every draw. The same answers from the float registers alone
 static inline float maxf(float a, float b) { return b > a ? b : a; }
@@ -17,24 +18,30 @@ static inline double maxd(double a, double b) { return b > a ? b : a; }
 static inline int real(float x) { return fabsf(x) <= FLT_MAX; }
 static inline int reald(double x) { return fabs(x) <= DBL_MAX; }
 static inline int whole(float x) { return (x + 12582912.f) - 12582912.f == x; }     // for less than four million
-static inline int same_row(const void *a, const void *b) { const uint64_t *x = a, *y = b; return !((x[0] ^ y[0]) | (x[1] ^ y[1])); }
-typedef float V4 __attribute__((vector_size(16))); typedef int32_t I4 __attribute__((vector_size(16)));
 static inline V4 off(V4 a, V4 b) { const I4 rest = { 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff }; return (V4)((I4)(a - b) & rest); }
 static inline float all4(V4 v) { float f[4] __attribute__((aligned(16))); *(V4 *)f = v; return f[0] + f[1] + f[2] + f[3]; }
 typedef struct { double m[3][4]; } Aff;
 typedef struct { int draw, slot, from, moved; float move[3]; } Part;
-typedef struct { int i, k; float d; } Pair;
+typedef struct { union { float d; uint32_t bits; }; uint16_t i, k; } Pair;
 enum { CAM = 3, PLACE = 25, SECOND = 90, STEP = 9, ROW = 8, PARTS = 1024, PAIRS = 24576 };
 typedef struct { IDraw d[INTERP_MOST]; int n, nparts, ok, back_ok; Part p[PARTS]; Aff back; } Frame;
-static Frame *now, *was; static Pair *pairs; static uint8_t *used; static int npairs, have; static Aff cam; static int cam_ok, cam_smooth;
-int interp_open(void) { if (now) return 1; now = memalign(16, sizeof(Frame)); was = memalign(16, sizeof(Frame)); if (now) memset(now, 0, sizeof(Frame)); if (was) memset(was, 0, sizeof(Frame)); pairs = malloc(PAIRS * sizeof(Pair)); used = malloc(PARTS); return now && was && pairs && used; }
+static Frame *now, *was; static Pair *pairs, *spare; static uint8_t *used; static int npairs, have; static Aff cam; static int cam_ok, cam_smooth;
+int interp_open(void) { if (now) return 1; now = memalign(16, sizeof(Frame)); was = memalign(16, sizeof(Frame)); if (now) memset(now, 0, sizeof(Frame)); if (was) memset(was, 0, sizeof(Frame)); pairs = malloc(PAIRS * sizeof(Pair)); spare = malloc(PAIRS * sizeof(Pair)); used = malloc(PARTS); return now && was && pairs && spare && used; }
 void interp_start(void) { now->n = now->nparts = now->ok = now->back_ok = 0; }
 void interp_forget(void) { have = 0; }
 IDraw *interp_new(void) { if (now->n == INTERP_MOST) return 0; return &now->d[now->n++]; }
 void interp_undo(void) { if (now->n) now->n--; }
-static int by_distance(const void *x, const void *y) { const Pair *a = x, *b = y; return a->d < b->d ? -1 : a->d > b->d ? 1 : a->i != b->i ? a->i - b->i : a->k - b->k; }
-static void add(int i, int k, float d) { if (npairs < PAIRS) pairs[npairs++] = (Pair){ i, k, d }; }
-static float gap(const float *a, const float *b) { return fabsf(a[0] - b[0]) + fabsf(a[1] - b[1]) + fabsf(a[2] - b[2]) + fabsf(a[3] - b[3]); }
+static uint32_t here[INTERP_MOST], there[INTERP_MOST];     // the draws' hashes, this frame's and the last one's: a draw is large, these stay near
+// The nearest first. They are put in with i and k rising, and that is kept among those that are as near; none is below 0, so
+// a distance's bits are in the order of the distances. The library's qsort calls a function for each two it compares
+static void in_order(void) {
+    int n = npairs; if (n <= 24) { for (int c = 1; c < n; c++) { Pair p = pairs[c]; int b = c - 1; while (b >= 0 && pairs[b].bits > p.bits) { pairs[b + 1] = pairs[b]; b--; } pairs[b + 1] = p; } return; }
+    static uint32_t at[4][256]; memset(at, 0, sizeof at); for (int c = 0; c < n; c++) { uint32_t b = pairs[c].bits; at[0][b & 255]++; at[1][b >> 8 & 255]++; at[2][b >> 16 & 255]++; at[3][b >> 24]++; }
+#define PASS(q, digit) if (at[q][(pairs[0].bits >> digit) & 255] != (uint32_t)n) { uint32_t to = 0; for (int v = 0; v < 256; v++) { uint32_t m = at[q][v]; at[q][v] = to; to += m; } for (int c = 0; c < n; c++) spare[at[q][pairs[c].bits >> digit & 255]++] = pairs[c]; Pair *t = pairs; pairs = spare; spare = t; }
+    PASS(0, 0) PASS(1, 8) PASS(2, 16) PASS(3, 24)
+#undef PASS
+}
+static void add(int i, int k, float d) { if (npairs < PAIRS) pairs[npairs++] = (Pair){ { d }, i, k }; }
 static float apart(const IDraw *a, const IDraw *b) {       // over what either set for itself
     const V4 *x = (const V4 *)a->cf, *y = (const V4 *)b->cf; V4 s = { 0 }; uint32_t own[3], any = 0; for (int w = 0; w < 3; w++) any |= own[w] = a->own[w] | b->own[w];
     if (!any) { V4 t = { 0 }, u = { 0 }, v = { 0 }; for (int r = 0; r < 96; r += 4) { s += off(x[r], y[r]); t += off(x[r + 1], y[r + 1]); u += off(x[r + 2], y[r + 2]); v += off(x[r + 3], y[r + 3]); } return all4((s + t) + (u + v)); }
@@ -68,7 +75,7 @@ static void find_camera(Frame *n, const Frame *p) {
     for (int i = 0; i < n->n; i++) n->d[i].cam_here = n->d[i].cam_second = 0;
     for (int i = 0; i < n->n && nv < 48; i++) {
         const IDraw *d = &n->d[i]; if (d->alike != 1 || !d->depth) continue;
-        for (int k = 0; k < p->n; k++) { const IDraw *e = &p->d[k]; if (e->hash != d->hash) continue; if (e->alike == 1 && e->depth && change_of(&d->cf[CAM], &e->cf[CAM], &votes[nv])) who[nv++] = i; break; }
+        for (int k = 0; k < p->n; k++) { if (there[k] != d->hash) continue; const IDraw *e = &p->d[k]; if (e->alike == 1 && e->depth && change_of(&d->cf[CAM], &e->cf[CAM], &votes[nv])) who[nv++] = i; break; }
     }
     for (int a = 0; a < nv; a++) { int c = 0; for (int b = 0; b < nv; b++) c += same_change(&votes[a], &votes[b]); if (c > most) { most = c; best = a; } }
     if (best < 0 || most < 4 || most * 3 < nv) return;
@@ -110,19 +117,22 @@ static float part_apart(const float (*a)[4], const float (*b)[4], const Part *q)
 }
 static void find_particles(Frame *n) { n->nparts = 0; for (int i = 0; i < n->n; i++) { IDraw *d = &n->d[i]; d->part0 = n->nparts; int q = particles(d); if (n->nparts + q > PARTS) q = 0; d->parts = q; for (int s = 0; s < q; s++) n->p[n->nparts++] = (Part){ i, s, -1, 0, { 0 } }; } }
 static void match_particles(Frame *n, const Frame *p) {
-    memset(used, 0, PARTS); npairs = 0;
-    for (int i = 0; i < n->nparts; i++) for (int k = 0; k < p->nparts; k++) {
-        if (n->d[n->p[i].draw].key[4] != p->d[p->p[k].draw].key[4]) continue;
-        const float (*a)[4] = rows(n, &n->p[i]), (*b)[4] = rows(p, &p->p[k]), *go = p->p[k].move, far = 80 + 2 * fabsf(go[0]);
-        if (fabsf(a[0][0] - b[0][0]) > far && fabsf(a[0][0] - b[0][0] - go[0]) > far + fabsf(go[1]) + fabsf(go[2])) continue;
-        float d = part_apart(a, b, &p->p[k]); if (d >= 0) add(i, k, d);
+    static struct { uint32_t key; float x, go, far, farther; } last[PARTS];      // all that most of the pairs are asked for
+    memset(used, 0, PARTS); npairs = 0; if (!n->nparts) return;
+    for (int k = 0; k < p->nparts; k++) { const float *go = p->p[k].move, far = 80 + 2 * fabsf(go[0]); last[k].key = p->d[p->p[k].draw].key[4]; last[k].x = rows(p, &p->p[k])[0][0]; last[k].go = go[0]; last[k].far = far; last[k].farther = far + fabsf(go[1]) + fabsf(go[2]); }
+    for (int i = 0; i < n->nparts; i++) {
+        const float (*a)[4] = rows(n, &n->p[i]); float x = a[0][0]; uint32_t key = n->d[n->p[i].draw].key[4];
+        for (int k = 0; k < p->nparts; k++) {
+            if (key != last[k].key || (fabsf(x - last[k].x) > last[k].far && fabsf(x - last[k].x - last[k].go) > last[k].farther)) continue;
+            float d = part_apart(a, rows(p, &p->p[k]), &p->p[k]); if (d >= 0) add(i, k, d);
+        }
     }
-    qsort(pairs, npairs, sizeof *pairs, by_distance);
+    in_order();
     for (int c = 0; c < npairs; c++) { Part *q = &n->p[pairs[c].i]; int k = pairs[c].k; if (q->from >= 0 || used[k]) continue; const float (*a)[4] = rows(n, q), (*b)[4] = rows(p, &p->p[k]); q->from = k; used[k] = 1; q->moved = 1; for (int x = 0; x < 3; x++) q->move[x] = a[0][x] - b[0][x]; }
 }
 
 // ---- which draw was which
-static void take_pairs(Frame *n) { qsort(pairs, npairs, sizeof *pairs, by_distance); for (int c = 0; c < npairs; c++) if (n->d[pairs[c].i].match < 0 && !used[pairs[c].k]) { n->d[pairs[c].i].match = pairs[c].k; used[pairs[c].k] = 1; } }
+static void take_pairs(Frame *n) { in_order(); for (int c = 0; c < npairs; c++) if (n->d[pairs[c].i].match < 0 && !used[pairs[c].k]) { n->d[pairs[c].i].match = pairs[c].k; used[pairs[c].k] = 1; } }
 static void lone_ones(Frame *n, const Frame *p) {       // a pair far out of line with the others of its kind is none
     static float dist[INTERP_MOST]; for (int i = 0; i < n->n; i++) dist[i] = n->d[i].match >= 0 ? apart(&n->d[i], &p->d[n->d[i].match]) : -1;
     for (int i = 0; i < n->n; i++) {
@@ -138,10 +148,29 @@ static void lone_ones(Frame *n, const Frame *p) {       // a pair far out of lin
         if (di > 4 * o[(no - 1) / 2]) { d->match = -1; dist[i] = -1; }
     }
 }
+// What a draw's constants moved since the frame before. Most of them did not: those are only looked at here, and not written
+static void changes(IDraw *d, const float (*a)[4]) {
+    const V4 *x = (const V4 *)d->cf, *y = (const V4 *)a; V4 *to = (V4 *)d->change; int n = 0, from = -1; memset(d->went, 0, sizeof d->went);
+    for (int r = 0; r < 96; r += 4) {
+        const I4 *p = (const I4 *)&x[r], *q = (const I4 *)&y[r];
+        if (!any((p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]))) { if (from >= 0) { d->run[n][0] = from; d->run[n++][1] = r; from = -1; } continue; }
+        for (int k = r; k < r + 4; k++) if (any((I4)x[k] ^ (I4)y[k])) { to[k] = x[k] - y[k]; d->went[k] = 1; if (from < 0) from = k; } else if (from >= 0) { d->run[n][0] = from; d->run[n++][1] = k; from = -1; }
+    }
+    if (from >= 0) { d->run[n][0] = from; d->run[n++][1] = 96; } d->nruns = n; d->has_change = 1;
+}
+static void alike(Frame *n) {          // how many draws of a kind there are, which of them each one is, and whether any of them is put in its place
+    static int16_t first[256], next[INTERP_MOST], leader[INTERP_MOST], many[INTERP_MOST]; static uint8_t placed[INTERP_MOST]; memset(first, 0xff, sizeof first);
+    for (int i = 0; i < n->n; i++) {
+        uint32_t h = here[i], b = (h ^ h >> 13) & 255; int g = first[b]; while (g >= 0 && here[g] != h) g = next[g];
+        if (g < 0) { g = i; next[i] = first[b]; first[b] = i; many[i] = 0; placed[i] = 0; }
+        leader[i] = g; n->d[i].nth = many[g]++; placed[g] |= (n->d[i].own[0] & 7u << PLACE) != 0;
+    }
+    for (int i = 0; i < n->n; i++) { n->d[i].alike = many[leader[i]]; n->d[i].placed = placed[leader[i]]; }
+}
 int interp_match(void) {
-    Frame *n = now; const Frame *p = was; for (int i = 0; i < n->n; i++) { IDraw *d = &n->d[i]; uint32_t h = 2166136261u; for (int k = 0; k < 6; k++) h = (h ^ d->key[k]) * 16777619u; d->hash = h; d->match = -1; d->alike = d->nth = d->placed = d->has_change = d->cam_row = 0; }
-    static uint32_t here[INTERP_MOST], there[INTERP_MOST]; for (int i = 0; i < n->n; i++) here[i] = n->d[i].hash; for (int k = 0; k < p->n; k++) there[k] = p->d[k].hash;     // a draw is large: these stay near
-    for (int i = 0; i < n->n; i++) for (int k = 0; k < n->n; k++) if (here[k] == here[i]) { n->d[i].alike++; n->d[i].nth += k < i; n->d[i].placed |= (n->d[k].own[0] & 7u << PLACE) != 0; }
+    Frame *n = now; const Frame *p = was; for (int i = 0; i < n->n; i++) { IDraw *d = &n->d[i]; __builtin_prefetch(d + 2); uint32_t h = 2166136261u; for (int k = 0; k < 6; k++) h = (h ^ d->key[k]) * 16777619u; here[i] = d->hash = h; d->match = -1; d->has_change = d->cam_row = d->nruns = 0; }
+    for (int k = 0; k < p->n; k++) there[k] = p->d[k].hash;
+    alike(n);
     find_particles(n); cam_ok = cam_smooth = 0; int ok = have && p->n;
     if (ok) {
         match_particles(n, p); find_camera(n, p); memset(used, 0, PARTS); npairs = 0;
@@ -155,11 +184,13 @@ int interp_match(void) {
             if (best >= j) j = best + 1;
         }
         take_pairs(n); npairs = 0;                      // then those of the same mesh, whatever part of it
-        for (int i = 0; i < n->n; i++) if (n->d[i].match < 0) { const uint32_t *a = n->d[i].key; for (int k = 0; k < p->n; k++) { const uint32_t *b = p->d[k].key; if (!used[k] && a[0] == b[0] && a[1] == b[1] && a[4] == b[4] && a[5] == b[5]) add(i, k, pair_apart(&n->d[i], &p->d[k])); } }
+        static int16_t left[INTERP_MOST]; int nleft = 0; for (int k = 0; k < p->n; k++) if (!used[k]) left[nleft++] = k;
+        for (int i = 0; i < n->n; i++) if (n->d[i].match < 0) { const uint32_t *a = n->d[i].key; for (int c = 0; c < nleft; c++) { int k = left[c]; const uint32_t *b = p->d[k].key; if (a[0] == b[0] && a[1] == b[1] && a[4] == b[4] && a[5] == b[5]) add(i, k, pair_apart(&n->d[i], &p->d[k])); } }
         take_pairs(n); lone_ones(n, p);
         for (int i = 0; i < n->n; i++) {
-            IDraw *d = &n->d[i]; if (d->match < 0) continue; const float (*a)[4] = p->d[d->match].cf; d->has_change = 1;
-            { const V4 *x = (const V4 *)d->cf, *y = (const V4 *)a; V4 *to = (V4 *)d->change; for (int r = 0; r < 96; r += 4) { V4 p = x[r] - y[r], q = x[r + 1] - y[r + 1], u = x[r + 2] - y[r + 2], v = x[r + 3] - y[r + 3]; to[r] = p; to[r + 1] = q; to[r + 2] = u; to[r + 3] = v; } }
+            IDraw *d = &n->d[i]; if (d->match < 0) continue; const float (*a)[4] = p->d[d->match].cf;
+            if (i + 1 < n->n && d[1].match >= 0) { const char *x = (const char *)d[1].cf, *y = (const char *)p->d[d[1].match].cf; for (int k = 0; k < 1536; k += 128) { __builtin_prefetch(x + k); __builtin_prefetch(y + k); } }
+            changes(d, a);
             if (!cam_smooth || !d->cam_here) continue;
             int as = 1; for (int r = 0; r < 3 && as; r++) { double q[4], off = 0, size = 0; moved_row(&a[CAM], r, q); for (int c = 0; c < 3; c++) { off += fabs(d->cf[CAM + r][c] - q[c]); size += fabs(q[c]); } as = off <= .02 * size + 1e-9 && fabs(d->cf[CAM + r][3] - q[3]) < 100; }
             d->cam_row = as;
@@ -187,40 +218,49 @@ static void middle_particles(const IDraw *d, float (*to)[4]) {
         int w = ROW + STEP * s + 6; if (b[0][3] != 0 && d->own[w >> 5] >> (w & 31) & 1 && a[6][3] == b[6][3] && dot3(a[6], b[6]) > .7f * sqrtf(dot3(a[6], a[6]) * dot3(b[6], b[6]))) for (int c = 0; c < 3; c++) o[6][c] = (a[6][c] + b[6][c]) * .5f;
     }
 }
-static int steps(const float *x, const float *y, float by, float most) { for (int c = 0; c < 4; c++) { float p = x[c] * by, q = y[c] * by; if (!(fabsf(x[c]) < most && fabsf(y[c]) < most) || !whole(p) || !whole(q)) return 0; } return 1; }
+static inline int steps(V4 x, V4 y, V4 by, V4 most) { return !any(~((size_of(x) < most) & (size_of(y) < most) & whole4(x * by) & whole4(y * by))); }
 void interp_middle(int i, float o[96][4]) {
     const IDraw *d = &was->d[i];
     if (i + 1 < was->n) {           // the next draw's numbers are on their way while this one is worked out
-        const IDraw *e = d + 1; const char *x = (const char *)e->cf, *y = e->match >= 0 ? (const char *)now->d[e->match].cf : 0; __builtin_prefetch(e + 1);
-        for (int k = 0; k < 1536; k += 128) { __builtin_prefetch(x + k); if (y) { __builtin_prefetch(y + k); __builtin_prefetch(y + 1536 + k); } }
+        const IDraw *e = d + 1; const char *x = (const char *)e->cf; __builtin_prefetch(e + 1); __builtin_prefetch((const char *)(e + 1) + 128); for (int k = 0; k < 1536; k += 128) __builtin_prefetch(x + k);
+        if (e->match >= 0) { const IDraw *f = &now->d[e->match]; __builtin_prefetch(f->went); for (int q = 0; q < e->nruns; q++) for (int r = e->run[q][0]; r < e->run[q][1]; r += 8) { __builtin_prefetch(f->cf[r]); __builtin_prefetch(f->change[r]); } }
     }
     memcpy(o, d->cf, sizeof d->cf); if (d->still) return;
     if (d->parts && was->back_ok) { middle_particles(d, o); return; }
     if (d->match < 0) { camera_only(d, o); return; }
-    const IDraw *m = &now->d[d->match]; const float (*a)[4] = m->cf, (*b)[4] = d->cf, (*dp)[4] = m->has_change ? m->change : 0;
-    uint32_t cnt = d->key[3], quads = cnt % 6 == 0 ? cnt / 6 : 0; int places = 0, changed = 0;
-    for (int r = 0; r < 96; r++) if (d->own[r >> 5] >> (r & 31) & 1) { places += b[r][3] == 0 && fabsf(b[r][0]) > 10 && fabsf(b[r][1]) > 10 && fabsf(b[r][2]) > 10; changed += !same_row(a[r], b[r]); }
-    if (places >= 1 && quads >= 1 && (uint32_t)places * 2 >= quads) { camera_only(d, o); return; }       // a batch of things, sorted anew each frame
-    if (quads >= 2 && quads <= 64 && !d->writes && !d->stencil && (uint32_t)changed >= 3 * quads + 8) { camera_only(d, o); return; }
-    for (int r0 = 0, r1; r0 < 96; r0 = r1) {            // runs of constants that changed, side by side
-        r1 = r0 + 1; if (same_row(a[r0], b[r0])) continue;
-        int jumps = 0, broken = 0;
-        for (r1 = r0; r1 < 96; r1++) {
-            const float *x = a[r1], *y = b[r1]; float dd = 0, size = 0, e = 0, pd = 0; if (same_row(x, y)) break;
-            for (int c = 0; c < 4; c++) { dd = maxf(dd, fabsf(x[c] - y[c])); size = maxf(size, maxf(fabsf(x[c]), fabsf(y[c]))); if (!real(x[c]) || !real(y[c])) broken = 1; if (dp) { e = maxf(e, fabsf(y[c] - x[c] - dp[r1][c])); pd = maxf(pd, fabsf(dp[r1][c])); } }
-            int steady = dp && (e <= .4f * (size + 1) || e <= .5f * maxf(dd, pd)), camera = (d->cam_row && r1 >= CAM && r1 < CAM + 3) || (was->back_ok && d->cam_second && r1 >= SECOND && r1 < SECOND + 3);
-            jumps += dd > .4f * (size + 1) && !steady && !camera;
+    const IDraw *m = &now->d[d->match]; const V4 *a = (const V4 *)m->cf, *b = (const V4 *)d->cf, *dp = m->has_change ? (const V4 *)m->change : 0; V4 *to = (V4 *)o;
+    uint32_t cnt = d->key[3], quads = cnt % 6 == 0 ? cnt / 6 : 0;
+    if (quads) {
+        uint32_t places = 0, changed = 0; const V4 ten = ALL(10.f); const I4 last = { 0, 0, 0, -1 };
+        for (int w = 0; w < 3; w++) { int r = w * 32; for (uint32_t own = d->own[w]; own; own >>= 1, r++) if (own & 1) { changed += d->went[r]; V4 v = b[r]; places += !any(~(((size_of(v) > ten) & ~last) | ((v == ALL(0.f)) & last))); } }
+        if (places >= 1 && places * 2 >= quads) { camera_only(d, o); return; }       // a batch of things, sorted anew each frame
+        if (quads >= 2 && quads <= 64 && !d->writes && !d->stencil && changed >= 3 * quads + 8) { camera_only(d, o); return; }
+    }
+    const V4 none = ALL(0.f), one = ALL(1.f), most = ALL(FLT_MAX);
+    for (int q = 0; q < d->nruns; q++) {                // runs of constants that changed, side by side
+        int r0 = d->run[q][0], r1 = d->run[q][1], jump; I4 broken = { 0 }, jumps = { 0 };
+        for (int r = r0; r < r1; r++) {
+            V4 x = a[r], y = b[r], ax = size_of(x), ay = size_of(y); broken |= ~((ax <= most) & (ay <= most));
+            if ((d->cam_row && r >= CAM && r < CAM + 3) || (was->back_ok && d->cam_second && r >= SECOND && r < SECOND + 3)) continue;
+            V4 dd = peak(more(none, size_of(x - y))), much = ALL(.4f) * (peak(more(none, more(ax, ay))) + one); I4 bad = dd > much;
+            if (dp) { V4 go = m->went[r] ? dp[r] : none, e = peak(more(none, size_of(y - x - go))), pd = peak(more(none, size_of(go))); bad &= ~((e <= much) | (e <= ALL(.5f) * more(dd, pd))); }
+            jumps -= bad;
         }
-        int jump = broken || (d->depth ? jumps * 2 > r1 - r0 : jumps > 0);
+        if (any(broken)) jump = 1; else if (!any(jumps)) jump = 0; else if (!d->depth) jump = 1; else { int32_t n[4] __attribute__((aligned(16))); *(I4 *)n = jumps; jump = n[0] * 2 > r1 - r0; }
         if (!jump && r1 - r0 >= 6) {                    // a table whose rows moved along
-            float in = 0; for (int r = r0; r < r1; r++) in += gap(a[r], b[r]);
-            for (int s = -12; s <= 12 && !jump; s++) { if (!s || r0 + s < 0 || r1 + s > 96) continue; float q = 0; for (int r = r0; r < r1 && q < in * .25f; r++) q += gap(a[r + s], b[r]); jump = q < in * .25f; }
+            V4 in = none; for (int r = r0; r < r1; r++) in += off(a[r], b[r]); in = sum(in) * ALL(.25f);
+            for (int s = -12; s <= 12 && !jump; s++) {
+                if (!s || r0 + s < 0 || r1 + s > 96) continue;
+                V4 far = none; int r = r0, near; do { int e = r + 4 < r1 ? r + 4 : r1; for (; r < e; r++) far += off(a[r + s], b[r]); near = any(sum(far) < in); } while (near && r < r1); jump = near;
+            }
         }
         if (jump) { if ((r0 <= CAM && r1 > CAM + 2) || (r0 <= SECOND && r1 > SECOND + 2)) camera_only(d, o); continue; }
         for (int r = r0; r < r1; r++) {
-            const float *x = a[r], *y = b[r]; if (steps(x, y, 64, 16) || (!d->depth && steps(x, y, 256, 2.001f))) continue;
-            if (x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && (x[0] == 1 || x[1] == 1 || x[2] == 1) && x[0] + x[1] + x[2] == 1) { float moved = y[3] - x[3], before = dp ? dp[r][3] : 0; if (fabsf(y[3]) < 16 && fabsf(moved) > .03f && fabsf(moved - before) > .01f) continue; }     // a digit of a sheet
-            for (int c = 0; c < 4; c++) o[r][c] = (x[c] + y[c]) * .5f;
+            V4 x = a[r], y = b[r]; const I4 last = { 0, 0, 0, -1 }; if (steps(x, y, ALL(64.f), ALL(16.f)) || (!d->depth && steps(x, y, ALL(256.f), ALL(2.001f)))) continue;
+            if (!any(~((x == y) | last))) {
+                const float *u = m->cf[r], *v = d->cf[r]; if ((u[0] == 1 || u[1] == 1 || u[2] == 1) && u[0] + u[1] + u[2] == 1) { float moved = v[3] - u[3], before = dp && m->went[r] ? m->change[r][3] : 0; if (fabsf(v[3]) < 16 && fabsf(moved) > .03f && fabsf(moved - before) > .01f) continue; }     // a digit of a sheet
+            }
+            to[r] = (x + y) * ALL(.5f);
         }
     }
 }

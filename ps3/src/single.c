@@ -71,7 +71,7 @@ static int deep(const uint32_t *ids, uint32_t first, uint32_t n, int sent) {
 }
 static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int only_flat, Box *b) {
     if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (sent) shade_program(); else shade_begin();
-    uint32_t range = n, of = ((pica.prog_version * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart
+    uint32_t range = n, of = ((pica_program() * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart
     if (ids) { uint32_t hi = 0; for (uint32_t i = 0; i < n; i++) if (ids[i] > hi) hi = ids[i]; range = hi - first + 1; }
     unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); looks[l].deep = 0; }
     if (only_flat && looks[l].deep) {      // the last one that was drawn like this was not flat: likely this one is not either

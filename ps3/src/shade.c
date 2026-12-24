@@ -16,6 +16,7 @@ static uint32_t pa_to_va(uint32_t p) { return p >= 0x20000000u ? p - 0x20000000u
 #else
 #include "g3.h"
 #endif
+#include "four.h"
 #define R pica.reg
 typedef struct { float in[16][4], out[16][4], r[16][4]; int ax, ay, al, cx, cy; } Vs;
 uint32_t shade_seen[3];
@@ -102,8 +103,8 @@ static int run(Vs *s, uint32_t pc, uint32_t end, int depth) {       // 1: the en
 // program is gone through once: what it does, in a row, without the jumps (those hang on switches, which are part of the key),
 // and of that only what the two hang on. An `if` that hangs on the vertex stays one. What cannot be laid out so goes the long way (run), as does a corner where
 // something came to no number: there 0 times anything is 0, which is not looked at here.
-enum { ROW = 640, PLANS = 48, ONE = -1 };
-typedef struct { uint8_t op, mask, to, cmp; int16_t from[3]; uint8_t rel[3], sw[3][4]; float sign[3]; } Do;
+enum { ROW = 640, PLANS = 96, ONE = -1 };
+typedef struct { uint8_t op, mask, to, cmp; int16_t from[3]; uint8_t rel[3], sw[3][4]; float sign[3]; B16 turn[3]; I4 flip[3], part; } Do;       // the last ones say the same as sw, sign and mask, for four numbers at once
 typedef struct { uint32_t key[17], seen[3]; int ok, n, nout, nclear; uint16_t in; uint8_t clear[32], out[28][3] /* the place, the register, its part */; Do *row; } Plan;
 static Plan plans[PLANS]; static Plan *plan; static unsigned nplans; static Do building[ROW]; static int nrow, al_now;
 static void put_from(Do *d, int q, uint32_t i, uint32_t sel, int neg, int rel) {
@@ -190,63 +191,65 @@ static void lay_out(Plan *p) {
         building[--at] = d;
     }
     for (int i = 0; i < 48; i++) if (live[i]) { if (i < 16) p->in |= 1u << i; else p->clear[p->nclear++] = i; }
-    p->n = nrow - at; free(p->row); p->row = malloc((p->n + 1) * sizeof(Do)); if (!p->row) { p->ok = 0; return; } memcpy(p->row, building + at, p->n * sizeof(Do));
+    p->n = nrow - at; free(p->row); p->row = memalign(16, (p->n + 1) * sizeof(Do)); if (!p->row) { p->ok = 0; return; } memcpy(p->row, building + at, p->n * sizeof(Do));
+    for (int i = 0; i < p->n; i++) {
+        Do *d = &p->row[i]; uint8_t t[16] __attribute__((aligned(16))); int32_t f[4] __attribute__((aligned(16)));
+        for (int q = 0; q < 3; q++) { for (int k = 0; k < 16; k++) t[k] = d->sw[q][k >> 2] * 4 + (k & 3); d->turn[q] = *(B16 *)t; for (int k = 0; k < 4; k++) f[k] = d->sign[q] < 0 ? (int32_t)0x80000000u : 0; d->flip[q] = *(I4 *)f; }
+        for (int k = 0; k < 4; k++) f[k] = -(d->mask >> k & 1); d->part = *(I4 *)f;
+    }
 }
 void shade_program(void) {
-    uint32_t k[17] = { pica.prog_version + 1, R[0x2BA] & 0xffff, R[0x2B0] & 0xffff, R[0x2B1], R[0x2B2], R[0x2B3], R[0x2B4], R[0x2BD] & 0xffff, R[0x4F] & 7 }; memcpy(k + 9, &R[0x50], 28);
+    uint32_t k[17] = { pica_program(), R[0x2BA] & 0xffff, R[0x2B0] & 0xffff, R[0x2B1], R[0x2B2], R[0x2B3], R[0x2B4], R[0x2BD] & 0xffff, R[0x4F] & 7 }; memcpy(k + 9, &R[0x50], 28);
     if (plan && !memcmp(plan->key, k, sizeof k)) return;
     for (int i = 0; i < PLANS; i++) if (!memcmp(plans[i].key, k, sizeof k)) { plan = &plans[i]; return; }
     plan = &plans[nplans++ % PLANS]; memcpy(plan->key, k, sizeof k); lay_out(plan);
 }
 static int plan_ok(void) { return plan->ok; } static uint32_t plan_in(void) { return plan->in; }
-static int quick(float v[48][4], float pos[4], float uv[2]) {       // 0: the long way instead
-    static const float one[4] = { 1, 1, 1, 1 }; const Plan *p = plan; int ax = 0, ay = 0, cx = 0, cy = 0; float odd = 0;
-    for (int i = 0; i < p->nclear; i++) { float *z = v[p->clear[i]]; z[0] = z[1] = z[2] = z[3] = 0; } for (int i = 0; i < 3; i++) shade_seen[i] |= p->seen[i];
+// A register's four numbers are worked out together. One by one each of them waited for the one just put in memory
+static int quick(V4 v[48], float pos[4], float uv[2]) {       // 0: the long way instead
+    const V4 none = ALL(0.f), one = ALL(1.f); const Plan *p = plan; int ax = 0, ay = 0, cx = 0, cy = 0; I4 odd = { 0 };
+    for (int i = 0; i < p->nclear; i++) v[p->clear[i]] = none; for (int i = 0; i < 3; i++) shade_seen[i] |= p->seen[i];
     for (const Do *d = p->row, *end = d + p->n; d < end; d++) {
         if (d->op == SKIP) { d += d->from[0]; continue; }
         if (d->op == IF) { int x = cx == d->cmp >> 1, y = cy == (d->cmp & 1); if (!(d->mask == 0 ? x || y : d->mask == 1 ? x && y : d->mask == 2 ? x : y)) d += d->from[0]; continue; }
-        const float *f[3]; for (int q = 0; q < 3; q++) {
-            int i = d->from[q]; if (i < 32) { f[q] = i < 0 ? one : v[i]; continue; }
-            i -= 32; if (d->rel[q]) { i += d->rel[q] == 1 ? ax : ay; if (i < 0 || i >= 96) { f[q] = one; continue; } shade_seen[i >> 5] |= 1u << (i & 31); } f[q] = pica.cf[i];
-        }
-        const float *a = f[0], *b = f[1], *c = f[2], sa = d->sign[0], sb = d->sign[1], sc = d->sign[2]; const uint8_t *wa = d->sw[0], *wb = d->sw[1], *wc = d->sw[2]; float o[4], t; int m = d->mask;
-#define A(k) (sa * a[wa[k]])
-#define B(k) (sb * b[wb[k]])
-#define EACH(x) for (int k = 0; k < 4; k++) if (m >> k & 1) { x; }
+        V4 f[3]; f[2] = none;
+#define TAKE(q) do { int i = d->from[q]; V4 x; if (i < 32) x = i < 0 ? one : v[i]; else { i -= 32; if (d->rel[q]) i += d->rel[q] == 1 ? ax : ay; if (d->rel[q] && (i < 0 || i >= 96)) x = one; else { if (d->rel[q]) shade_seen[i >> 5] |= 1u << (i & 31); x = *(const V4 *)pica.cf[i]; } } f[q] = (V4)((I4)MIX(x, d->turn[q]) ^ d->flip[q]); } while (0)
+        TAKE(0); TAKE(1); if (d->op == 0x30) TAKE(2);
+#undef TAKE
+        V4 a = f[0], b = f[1], o; float n[4] __attribute__((aligned(16))), w[4] __attribute__((aligned(16))), t;
         switch (d->op) {
-        case 0x00: EACH(o[k] = A(k) + B(k)) break;
-        case 0x01: t = A(0) * B(0) + A(1) * B(1) + A(2) * B(2); goto all;
-        case 0x02: t = A(0) * B(0) + A(1) * B(1) + A(2) * B(2); t += A(3) * B(3); goto all;
-        case 0x03: t = A(0) * B(0) + A(1) * B(1) + A(2) * B(2); t += B(3); goto all;
-        case 0x04: if (m & 1) o[0] = 1; if (m & 2) { o[1] = A(1) * B(1); odd += o[1] - o[1]; } if (m & 4) o[2] = A(2); if (m & 8) o[3] = B(3); break;
-        case 0x05: t = exp2f(A(0)); goto all;
-        case 0x06: t = log2f(A(0)); goto all;
-        case 0x07: if (m & 1) o[0] = most_of(A(0), 0); if (m & 2) o[1] = most_of(A(1), 0); if (m & 4) o[2] = A(2); if (m & 8) o[3] = least_of(most_of(A(3), -127.9961f), 127.9961f); break;
-        case 0x08: EACH(o[k] = A(k) * B(k); odd += o[k] - o[k]) break;
-        case 0x09: EACH(o[k] = A(k) >= B(k)) break;
-        case 0x0a: EACH(o[k] = A(k) < B(k)) break;
-        case 0x0b: EACH(o[k] = down(A(k))) break;
-        case 0x0c: EACH(float x = A(k); float y = B(k); o[k] = x > y ? x : y) break;
-        case 0x0d: EACH(float x = A(k); float y = B(k); o[k] = x < y ? x : y) break;
-        case 0x0e: t = 1 / A(0); goto all;
-        case 0x0f: t = 1 / sqrtf(A(0)); goto all;
-        case 0x12: { float x = A(0), y = A(1); if (m & 1) { odd += x - x; ax = (int)x; } if (m & 2) { odd += y - y; ay = (int)y; } continue; }
-        case 0x2e: cx = compare(A(0), B(0), d->cmp & 7); cy = compare(A(1), B(1), d->cmp >> 4); continue;
-        case 0x13: EACH(o[k] = A(k)) break;
-        default: EACH(o[k] = A(k) * B(k) + sc * c[wc[k]]; odd += o[k] - o[k]) break;
-        all: odd += t - t; o[0] = o[1] = o[2] = o[3] = t;
+        case 0x00: o = a + b; break;
+        case 0x01: o = a * b; o = LANE(o, 0) + LANE(o, 1) + LANE(o, 2); odd |= (I4)(o - o); break;
+        case 0x02: o = a * b; o = LANE(o, 0) + LANE(o, 1) + LANE(o, 2) + LANE(o, 3); odd |= (I4)(o - o); break;
+        case 0x03: o = a * b; o = LANE(o, 0) + LANE(o, 1) + LANE(o, 2) + LANE(b, 3); odd |= (I4)(o - o); break;
+        case 0x04: { const I4 l0 = { -1, 0, 0, 0 }, l1 = { 0, -1, 0, 0 }, l2 = { 0, 0, -1, 0 }, l3 = { 0, 0, 0, -1 }; V4 m = a * b; odd |= (I4)(m - m) & l1 & d->part; o = (V4)(((I4)one & l0) | ((I4)m & l1) | ((I4)a & l2) | ((I4)b & l3)); break; }
+        case 0x05: *(V4 *)n = a; t = exp2f(n[0]); goto all;
+        case 0x06: *(V4 *)n = a; t = log2f(n[0]); goto all;
+        case 0x07: { const I4 l01 = { -1, -1, 0, 0 }, l2 = { 0, 0, -1, 0 }, l3 = { 0, 0, 0, -1 }; const V4 lo = ALL(-127.9961f), hi = ALL(127.9961f); V4 m = pick(lo > a, lo, a); m = pick(hi < m, hi, m); o = (V4)(((I4)pick(none > a, none, a) & l01) | ((I4)a & l2) | ((I4)m & l3)); break; }
+        case 0x08: o = a * b; odd |= (I4)(o - o) & d->part; break;
+        case 0x09: o = (V4)((a >= b) & (I4)one); break;
+        case 0x0a: o = (V4)((a < b) & (I4)one); break;
+        case 0x0b: o = FLOOR(a); break;
+        case 0x0c: o = pick(a > b, a, b); break;
+        case 0x0d: o = pick(a < b, a, b); break;
+        case 0x0e: *(V4 *)n = a; t = 1 / n[0]; goto all;
+        case 0x0f: *(V4 *)n = a; t = 1 / sqrtf(n[0]); goto all;
+        case 0x12: { *(V4 *)n = a; float x = n[0], y = n[1]; if (d->mask & 1) { if (x - x != 0) return 0; ax = (int)x; } if (d->mask & 2) { if (y - y != 0) return 0; ay = (int)y; } continue; }
+        case 0x2e: *(V4 *)n = a; *(V4 *)w = b; cx = compare(n[0], w[0], d->cmp & 7); cy = compare(n[1], w[1], d->cmp >> 4); continue;
+        case 0x13: o = a; break;
+        default: o = a * b; o = o + f[2]; odd |= (I4)(o - o) & d->part; break;
+        all: if (t - t != 0) return 0; n[0] = n[1] = n[2] = n[3] = t; o = *(V4 *)n;
         }
-        float *to = v[d->to]; EACH(to[k] = o[k])
+        v[d->to] = pick(d->part, o, v[d->to]);
     }
-    if (odd != 0) return 0;
-    float r[14]; r[0] = r[1] = r[2] = r[12] = r[13] = 0; r[3] = 1; for (int i = 0; i < p->nout; i++) r[p->out[i][0]] = v[p->out[i][1]][p->out[i][2]];
+    if (any(odd)) return 0;
+    float r[14]; r[0] = r[1] = r[2] = r[12] = r[13] = 0; r[3] = 1; for (int i = 0; i < p->nout; i++) r[p->out[i][0]] = ((const float *)&v[p->out[i][1]])[p->out[i][2]];
     memcpy(pos, r, 16); uv[0] = r[12]; uv[1] = r[13]; return 1;
 }
 static inline uint32_t turn(uint32_t x, int n) { return x << n | x >> (32 - n); }
 static void add(Mark *m, const uint32_t *w, uint32_t n) { uint32_t a = m->a, b = m->b; while (n--) { a = turn(a, 5) + *w++; b = turn(b ^ a, 11) + a * 5; } m->a = a; m->b = b; }
 Mark shade_mark(uint32_t first, uint32_t n, int sent, const uint32_t *ids, uint32_t count, const uint32_t seen[3]) {
-    static uint32_t version = ~0u; static Mark code; if (version != pica.prog_version) { version = pica.prog_version; code = (Mark){ 1, 2 }; add(&code, pica.prog, 4096); add(&code, pica.swz, 128); }
-    Mark m = code; uint32_t w[4] = { sent ? count | 1u << 31 : count, R[0x2BA] & 0xffff, R[0x2BD], R[0x4F] & 7 }; add(&m, w, 4); add(&m, seen, 3); add(&m, &R[0x2B0], 5); add(&m, &R[0x2BB], 2); add(&m, &R[0x50], 7);
+    uint32_t id = pica_program(); Mark m = { id * 2654435761u + 1, id + 2 }; uint32_t w[4] = { sent ? count | 1u << 31 : count, R[0x2BA] & 0xffff, R[0x2BD], R[0x4F] & 7 }; add(&m, w, 4); add(&m, seen, 3); add(&m, &R[0x2B0], 5); add(&m, &R[0x2BB], 2); add(&m, &R[0x50], 7);
     for (int r = 0; r < 96; r++) if (seen[r >> 5] >> (r & 31) & 1) add(&m, (const uint32_t *)pica.cf[r], 4);
     if (sent) { int k = (R[0x242] & 15) + 1; if (k > 12) k = 12; w[0] = k; add(&m, w, 1); for (uint32_t i = 0; i < count; i++) add(&m, (const uint32_t *)pica_imm[i], 4 * k); return m; }
     add(&m, &R[0x201], 2); add(&m, (const uint32_t *)usual, 4 * (nattr < 16 ? nattr : 16));
@@ -270,12 +273,12 @@ static void finish(Vs *s, float pos[4], float uv[2]) {
 }
 void shade_vertex(uint32_t index, float pos[4], float uv[2]) {
     if (plain) {
-        float r[48][4]; uint64_t perm = R[0x2BB] | (uint64_t)R[0x2BC] << 32; for (int i = 0; i < 16; i++) if (plan->in >> i & 1) memcpy(r[i], start[i], 16);
+        V4 r4[48]; float (*r)[4] = (float (*)[4])r4; uint64_t perm = R[0x2BB] | (uint64_t)R[0x2BC] << 32; for (int i = 0; i < 16; i++) if (plan->in >> i & 1) memcpy(r[i], start[i], 16);
         for (int i = 0; i < nfrom; i++) {
             const From *q = &from[i]; uint32_t p = q->va + index * q->stride; float *v = r[perm >> 4 * q->to & 15]; v[0] = v[1] = v[2] = 0; v[3] = 1;
             for (int k = 0; k < q->n; k++) v[k] = q->type == 0 ? (float)(int8_t)rd8(p + k) : q->type == 1 ? (float)rd8(p + k) : q->type == 2 ? (float)(int16_t)rd16(p + 2 * k) : rdf(p + 4 * k);
         }
-        if (quick(r, pos, uv)) return;
+        if (quick(r4, pos, uv)) return;
     }
     float a[16][4]; memcpy(a, usual, sizeof a);
     for (int i = 0; i < nfrom; i++) {
@@ -288,8 +291,8 @@ void shade_vertex(uint32_t index, float pos[4], float uv[2]) {
 }
 void shade_sent(uint32_t i, float pos[4], float uv[2]) {
     if (plan && plan->ok) {
-        float r[48][4]; memset(r, 0, 16 * 16); uint64_t to = R[0x2BB] | (uint64_t)R[0x2BC] << 32; int n = (R[0x242] & 15) + 1; if (n > 12) n = 12;
-        for (int a = 0; a < n; a++) memcpy(r[to >> 4 * a & 15], pica_imm[i][a], 16); if (quick(r, pos, uv)) return;
+        V4 r4[48]; float (*r)[4] = (float (*)[4])r4; memset(r, 0, 16 * 16); uint64_t to = R[0x2BB] | (uint64_t)R[0x2BC] << 32; int n = (R[0x242] & 15) + 1; if (n > 12) n = 12;
+        for (int a = 0; a < n; a++) memcpy(r[to >> 4 * a & 15], pica_imm[i][a], 16); if (quick(r4, pos, uv)) return;
     }
     Vs s; memset(&s, 0, sizeof s); uint64_t perm = R[0x2BB] | (uint64_t)R[0x2BC] << 32; int m = (R[0x242] & 15) + 1; if (m > 12) m = 12;
     for (int a = 0; a < m; a++) memcpy(s.in[perm >> 4 * a & 15], pica_imm[i][a], 16);

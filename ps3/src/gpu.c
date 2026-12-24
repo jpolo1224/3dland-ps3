@@ -8,6 +8,7 @@
 #include "tex.h"
 #include "single.h"
 #include "interp.h"
+#include "four.h"
 #include "settings.h"
 #include "menu.h"
 #include "hd.h"
@@ -42,6 +43,10 @@ static float sent[VPC_COUNT][4] __attribute__((aligned(16))); static u8 sent_kno
 static inline int same_four(const void *a, const void *b) { const u64 *x = a, *y = b; return !((x[0] ^ y[0]) | (x[1] ^ y[1])); }     // memcmp is a call
 static void constants(u32 first, const float (*v)[4], u32 n) {
     for (u32 i = 0; i < n;) {
+        if (n - i >= 4 && !(((uintptr_t)v | first) & 15) && !(i & 3)) {        // most are as they were: four of them at a time
+            const I4 *a = (const I4 *)&sent[first + i], *b = (const I4 *)&v[i]; u32 had; memcpy(&had, &sent_known[first + i], 4);
+            if (had == 0x01010101 && !any((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]))) { i += 4; continue; }
+        }
         if (sent_known[first + i] && same_four(sent[first + i], v[i])) { i++; continue; }
         u32 m = 0; while (m < 8 && i + m < n && !(sent_known[first + i + m] && same_four(sent[first + i + m], v[i + m]))) { memcpy(sent[first + i + m], v[i + m], 16); sent_known[first + i + m] = 1; m++; }
         rsx_cmd(NV40TCL_VP_UPLOAD_CONST_ID, 1 + m * 4); rsx_word(first + i); memcpy(rsx_at, v[i], m * 16); rsx_at += m * 4; i += m;
@@ -88,8 +93,7 @@ static struct { VpKey k; Vp v; } vps[VPS]; static u32 vp_marks[VPS]; static int 
 static struct { FpKey k; Fp f; } fps[512]; static u32 fp_marks[512]; static int nfps, last_fp;
 static Vp copy_vp; static Fp copy_fp, show_fp, ui_fp; static FpCode building_fp; static VpCode building_vp;
 static Vp *find_vp(const VpIn in[16], u32 want) {
-    static u32 version = ~0u, code; if (version != pica.prog_version) { version = pica.prog_version; code = hash(pica.prog, 4096) ^ hash(pica.swz, 128) * 31; }
-    VpKey k; memset(&k, 0, sizeof k); k.k[0] = code; k.k[1] = R[0x2BA] & 0xffff; k.k[2] = R[0x2B0] & 0xffff; memcpy(k.k + 3, &R[0x2B1], 16); k.k[7] = R[0x4F] & 7; memcpy(k.k + 8, &R[0x50], 28); k.k[15] = R[0x2BD]; k.k[16] = want; memcpy(k.in, in, sizeof k.in);
+    VpKey k; memset(&k, 0, sizeof k); k.k[0] = pica_program(); k.k[1] = R[0x2BA] & 0xffff; k.k[2] = R[0x2B0] & 0xffff; memcpy(k.k + 3, &R[0x2B1], 16); k.k[7] = R[0x4F] & 7; memcpy(k.k + 8, &R[0x50], 28); k.k[15] = R[0x2BD]; k.k[16] = want; memcpy(k.in, in, sizeof k.in);
     if (nvps && !memcmp(&vps[last_vp].k, &k, sizeof k)) return &vps[last_vp].v;
     u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nvps; i++) if (vp_marks[i] == h && !memcmp(&vps[i].k, &k, sizeof k)) { last_vp = i; return &vps[i].v; }
     if (nvps == VPS) { for (int i = 0; i < nvps; i++) free(vps[i].v.w); nvps = 0; k_log("too many vertex programs: starting over"); memset(vps, 0, sizeof vps); }
@@ -323,6 +327,7 @@ static void play(int middle) {
     static float cf[96][4] __attribute__((aligned(16))); memset(sent_known, 0, sizeof sent_known);
     for (int i = middle ? 0 : rec.from; i < rec.n; i++) {
         Kept *k = &kept[i]; rsx_room(); const float (*c)[4] = (const float (*)[4])k->cf; if (middle) { interp_middle(i, cf); c = (const float (*)[4])cf; }
+        if (i + 1 < rec.n) { const char *next = (const char *)(rec.buf + k[1].at); for (u32 a = 0; a < k[1].n * 4 && a < 1024; a += 128) __builtin_prefetch(next + a); if (!middle) for (int a = 0; a < 1536; a += 128) __builtin_prefetch((const char *)k[1].cf + a); }
         constants(0, c, 96); constants(VPC_K, (const float (*)[4])k->rest, 6); memcpy(rsx_at, rec.buf + k->at, k->n * 4); rsx_at += k->n;
     }
 }
@@ -348,19 +353,48 @@ static int keeps_up(void) {
     else if (++pace.bad == 2) { pace.off = 1; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
     return !pace.off;
 }
+// The picture that took the most drawing since the log last told: the average hides the few that come too late
+static struct { u64 parts[S_PARTS], game, wait, at; u32 draws, runs; } before; static struct { u64 parts[S_PARTS], all, game, between; u32 draws, runs; } slowest;
+extern unsigned shade_runs;
+static void look_at_time(void) {
+    u64 all = 0, d[S_PARTS], t = k_tb(), w = rsx_flip_waited - before.wait; for (int i = 0; i < S_PARTS; i++) { d[i] = part_time[i] - before.parts[i]; all += d[i]; before.parts[i] = part_time[i]; }
+    d[S_SHOW] -= w < d[S_SHOW] ? w : d[S_SHOW]; all -= w < all ? w : all; if (before.at && t - before.at < 79800ull * 300 && all > slowest.all) { memcpy(slowest.parts, d, sizeof d); slowest.all = all; slowest.game = k_ran - before.game; slowest.between = t - before.at; slowest.draws = draws - before.draws; slowest.runs = shade_runs - before.runs; }
+    before.game = k_ran; before.wait = rsx_flip_waited; before.at = t; before.draws = draws; before.runs = shade_runs;
+}
 static void start_top(void) {
+    look_at_time();
     int fast = keeps_up(); next_frame(); part = 0; touching = 0; if (!set[S_FPS60] || !fast || rec.on) return;
     if (!rec.buf) { rec.buf = memalign(16, REC_WORDS * 4); if (!rec.buf || !interp_open()) k_fatal("no memory for 60 pictures a second"); }
     rec.on = rec.whole = 1; rec.n = rec.from = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
 }
 static void gpu_soon(void);
+// The game draws its picture twice, for two eyes, and its lists for the second one are as long as the first one's: half of all
+// there is to read. A television shows one. They leave everything as the first one's did, so from their first draw on they are
+// not read, and all is put back to how it was after the first eye. Every so often they are read after all, to see that it is so.
+static struct { int from, good, skip, saw, next; u32 others, skipped, checked, wrong; } eye; static Pica eye_was __attribute__((aligned(16)));
+static void eye_begin(void) { eye.skip = eye.saw = 0; eye.others = 0; eye.from = 1; if (eye.next) eye.next--; if (!eye.good && eye.next) { eye.from = 0; return; } eye_was = pica; }
+static int eye_draw(void) {          // the second eye's first draw. 1: that was all of it
+    if (eye.saw || !eye.from) return 0; eye.saw = 1; if (!eye.good || !eye.next || eye.others) return 0;
+    u32 p = pica.prog_version, l = pica.light_version, f = pica.fog_version, own[3]; memcpy(own, pica.own, 12); u32 dirty = pica.light_dirty;
+    pica = eye_was; for (int i = 0; i < 3; i++) pica.own[i] |= own[i]; pica.light_dirty |= dirty;        // new numbers, as they were counted on meanwhile
+    if (p != pica.prog_version) pica.prog_version = p + 1; if (l != pica.light_version) { pica.light_version = l + 1; pica.light_dirty = 0xffffff; } if (f != pica.fog_version) pica.fog_version = f + 1;
+    eye.skip = 1; eye.skipped++; pica_stop = 1; return 1;
+}
+static void eye_end(void) {
+    int full = eye.from && eye.saw && !eye.skip; eye.skip = eye.from = 0; if (!full) return;
+    eye.checked++; for (int i = 0x238; i < 0x23E; i++) eye_was.reg[i] = R[i];        // where a list goes on: of no use after it
+    int what = memcmp(eye_was.reg, pica.reg, sizeof pica.reg) ? 1 : memcmp(eye_was.cf, pica.cf, sizeof pica.cf) ? 2 : memcmp(eye_was.prog, pica.prog, sizeof pica.prog + sizeof pica.swz) ? 3 : memcmp(eye_was.light, pica.light, sizeof pica.light + sizeof pica.fog) ? 4 : memcmp(eye_was.fixed, pica.fixed, sizeof pica.fixed) ? 5 : eye.others ? 6 : 0;
+    if (what && eye.wrong++ < 8) { int r = 0; while (what == 1 && r < 0x2FF && eye_was.reg[r] == R[r]) r++; k_log("the second eye is read: it leaves %s behind (%x)", what == 1 ? "a register" : what == 2 ? "constants" : what == 3 ? "a program" : what == 4 ? "tables" : what == 5 ? "attributes" : "a picture of its own", what == 1 ? r : what == 6 ? eye.others : 0); }
+    eye.good = !what; eye.next = what ? 120 : 45;
+}
 static void draw_it(int kind) {
     u32 count = kind == 2 ? pica.imm_n : R[0x228]; if (!ready || !count) return;
     if (soon.on) gpu_soon();
     into(S_TARGET); static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
     if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? touching ? TOUCH : TOP : OTHER;     // the stocked item is drawn on the touch screen as if on the upper one
     if (what == TOP && part == 2) start_top();
-    if (what == TOP && part == 1) return;       // the other eye's picture: a television has no use for it
+    if (part == 1 && what == OTHER) eye.others++;
+    if (what == TOP && part == 1) { eye_draw(); return; }       // the other eye's picture: a television has no use for it
     if (what == TOUCH && !touching) {
         if (rec.on) { play_plain(); rec.on = 0; }
         touching = 1; if (!touch_c.mem) { make(&touch_c, 3, 240, 320, 1, 0, 1 << set[S_AA]); make(&touch_z, 4, 240, 320, 1, 1, 1 << set[S_AA]); }
@@ -420,7 +454,7 @@ static void draw(int kind) { draw_it(kind); into(S_READ); }
 void pica_draw(int indexed) { draw(indexed); }
 void pica_draw_imm(void) { draw(2); }
 const uint32_t *pica_jump(uint32_t pa, uint32_t bytes) { u32 va = pa_to_va(pa); if (!va) return 0; return P(va); }
-void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; part_from = k_tb(); part_now = S_READ; pica_list(w, va, bytes); if (ready) rsx_submit(); }
+void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; part_from = k_tb(); part_now = S_READ; if (part == 1 && eye.skip) return; pica_list(w, va, bytes); if (ready) rsx_submit(); }
 
 // ---- copies
 enum { PLAIN, OVER /* the touch screen's layer */, PAINT /* the menu */ };
@@ -466,7 +500,7 @@ static void transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
     int across = flags >> 24 & 3 ? 2 : 1, down = (flags >> 24 & 3) == 2 ? 2 : 1, touch_one = 0; w /= across; h /= down; u32 row = s == &touch_c ? 0 : (in - s->addr) / (s->w * 4);
     if (s == &touch_c) { touch_end(); touching = 0; part = 2; touch_one = 1; }
     else if (s->turned && s->h == 400 && w == 240) {
-        if (h == 400 && part == 1) { part = 2; return; }                                    // the other eye's
+        if (h == 400 && part == 1) { part = 2; eye_end(); return; }                                    // the other eye's
     }
     int i = 0; while (i < npics && pics[i].addr != out) i++;
     if (i == npics) { if (npics == 16) { play_plain(); rsx_finish(); for (int k = 0; k < npics; k++) { rsx_free(pics[k].mem); if (mids[k].mem) rsx_free(mids[k].mem); } memset(pics, 0, sizeof pics); memset(mids, 0, sizeof mids); npics = i = 0; } npics++; }
@@ -481,7 +515,7 @@ static void transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
         into(S_AGAIN); rec.n = n; play(0); into(S_COPIES); rec.n = 0; rec.used = 0; vp_turn = ++vp_turns; vp_used = 0; forget(); fixed_state();
     }
     if (s->clear) { Surf *c = colour, *z = zeta; Surf none = { 0 }; colour = s; zeta = &none; rsx_room(); set_target(s->offset, s->pitch, s->offset, s->pitch, s->pw, s->ph, s->samples); clear(); colour = c; zeta = z; }
-    take(s, p, x, y, sw, sh, across > 1); if (touch_one) p->touch = touch; if (top) { p->hud = hud_seen(); if (part != 1) part = 1; }
+    take(s, p, x, y, sw, sh, across > 1); if (touch_one) p->touch = touch; if (top) { p->hud = hud_seen(); if (part != 1) { part = 1; eye_begin(); } }
 }
 void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) { part_from = k_tb(); part_now = S_COPIES; transfer(in, out, id, od, flags); into(S_READ); }
 // What never changes. Showing a frame puts the RSX's registers back to the system's defaults, so nothing sent before it
@@ -561,12 +595,18 @@ void gpu_show(u32 top, u32 bottom) { if (!ready) return; part_from = k_tb(); set
 void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); hd_status(); }
 u32 gpu_shows(void) { return shows; }
 void gpu_worked(u64 t) { worked += t; }
+static void tell_slowest(void);
 void gpu_times(void) {        // where the time of the last ten seconds went, for each picture of the game
     static u64 was[9]; static u32 f0, s0, d0; u64 v[9] = { k_tb(), k_ran, worked, rsx_waited, rsx_flip_waited, spent_match, spent_marks, spent_vertices, sent_bytes }; u32 f = frame - f0, s = shows - s0, d = draws - d0; float ms[9];
     for (int i = 0; i < 9; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
-    k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
+    tell_slowest(); k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
     static u64 then[S_PARTS]; static u32 t0, k0, r0, p0, c0; float q[S_PARTS]; extern unsigned shade_runs, shade_kept, shade_deep, shade_corners; for (int i = 0; i < S_PARTS; i++) { q[i] = (part_time[i] - then[i]) / 79800.f / f; then[i] = part_time[i]; }
     k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f; flat draws %.1f: %.1f known, %.1f worked out (%.0f corners; most %u of %u, texture %x, depth %.1f to %.1f %d), %.1f not flat", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], (float)(shade_kept - k0) / f, (float)(shade_runs - r0) / f, (float)(shade_corners - c0) / f, shade_most.n, shade_most.range, shade_most.dim, shade_most.w0, shade_most.w1, shade_most.front, (float)(shade_deep - p0) / f); t0 = tables_sent; k0 = shade_kept; r0 = shade_runs; p0 = shade_deep; c0 = shade_corners; shade_most.n = 0;
+}
+static void tell_slowest(void) {
+    float q[S_PARTS]; for (int i = 0; i < S_PARTS; i++) q[i] = slowest.parts[i] / 79800.f; if (!slowest.all) return;
+    k_log("slowest: %.1f ms after the one before, drawing %.1f, the game's code %.1f, %u draws; commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f, numbers %.1f, vertices %.1f, again %.1f, between %.1f, copies %.1f, show %.1f, flat draws %.1f (%u worked out); second eye: %u left out, %u looked at, %u not the same",
+        slowest.between / 79800.f, slowest.all / 79800.f, slowest.game / 79800.f, slowest.draws, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[8], q[9], q[10], q[11], q[12], slowest.runs, eye.skipped, eye.checked, eye.wrong); memset(&slowest, 0, sizeof slowest);
 }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
