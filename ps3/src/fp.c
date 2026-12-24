@@ -238,8 +238,10 @@ void fp_numbers(float n[FPN_COUNT][4], const uint32_t *r) {
     bytes(n[FPN_BUF], r[0xFD]); bytes(n[FPN_FOG], r[0xE1]); for (int c = 0; c < 4; c++) n[FPN_ALPHA][c] = r[0x104] >> 8 & 255;
     n[FPN_DEPTH][0] = pica_f24(r[0x4D]); n[FPN_DEPTH][1] = pica_f24(r[0x4E]); tens(n[FPN_AMBIENT], r[0x1C0]);
     static const uint8_t bo[3] = { 0x81, 0x91, 0x99 }; for (int i = 0; i < 3; i++) bytes(n[FPN_BORDER + i], r[bo[i]]);
+    // The lights are seldom changed between two draws, and making numbers of them is slow
+    static uint32_t was[8][12]; static float (*whose)[4]; int all = whose != n; whose = n;
     for (int l = 0; l < 8; l++) {
-        const uint32_t *b = r + 0x140 + 16 * l; float (*o)[4] = n + FPN_LIGHT + 7 * l; for (int c = 0; c < 4; c++) tens(o[c], b[c]);
+        const uint32_t *b = r + 0x140 + 16 * l; float (*o)[4] = n + FPN_LIGHT + 7 * l; if (!all && !memcmp(was[l], b, sizeof was[l])) continue; memcpy(was[l], b, sizeof was[l]); for (int c = 0; c < 4; c++) tens(o[c], b[c]);
         o[4][0] = small(b[4] & 0xffff, 5, 10); o[4][1] = small(b[4] >> 16, 5, 10); o[4][2] = small(b[5] & 0xffff, 5, 10); o[4][3] = 0;
         for (int c = 0; c < 3; c++) { uint32_t v = (c == 2 ? b[7] : b[6] >> 16 * c) & 0x1fff; o[5][c] = ((int)(v ^ 0x1000) - 0x1000) / 2047.f; } o[5][3] = 0;
         o[6][0] = small(b[10] & 0xfffff, 7, 12); o[6][1] = small(b[11] & 0xfffff, 7, 12); o[6][2] = o[6][3] = 0;

@@ -8,11 +8,15 @@ float pica_f24(uint32_t v) {
     if (!(v & 0x7fffff)) return bits(s);
     return bits(s | (e == 0x7f ? 0xffu : e + 64) << 23 | (v & 0xffff) << 7);
 }
-static void four24(float *o, const uint32_t *w) { o[3] = pica_f24(w[0] >> 8); o[2] = pica_f24((w[0] & 0xff) << 16 | w[1] >> 16); o[1] = pica_f24((w[1] & 0xffff) << 8 | w[2] >> 24); o[0] = pica_f24(w[2]); }
+// A float's bits are kept as a whole number on their way into memory: from one kind of register to the other costs the PS3 a long wait.
+typedef uint32_t __attribute__((may_alias)) W;
+static inline uint32_t bits24(uint32_t v) { uint32_t s = v >> 23 << 31, e = v >> 16 & 0x7f; return !(v & 0x7fffff) ? s : s | (e == 0x7f ? 0xffu : e + 64) << 23 | (v & 0xffff) << 7; }
+static inline void four24(float *to, const uint32_t *w) { W *o = (W *)to; uint32_t a = w[0], b = w[1], c = w[2]; o[3] = bits24(a >> 8); o[2] = bits24((a & 0xff) << 16 | b >> 16); o[1] = bits24((b & 0xffff) << 8 | c >> 24); o[0] = bits24(c & 0xffffff); }
+static inline void four32(float *to, const uint32_t *w) { W *o = (W *)to; uint32_t a = w[0], b = w[1], c = w[2], d = w[3]; o[3] = a; o[2] = b; o[1] = c; o[0] = d; }
 static void imm_end(void) { if (pica.imm_n) { pica_draw_imm(); pica.imm_n = 0; } }
 static void constant(uint32_t v) {
     pica.uni[pica.uni_n++ & 3] = v; int f32 = R[0x2C0] >> 31; if (pica.uni_n < (f32 ? 4u : 3u)) return;
-    if (pica.uni_at < 96) { pica.own[pica.uni_at >> 5] |= 1u << (pica.uni_at & 31); float *o = pica.cf[pica.uni_at]; if (f32) for (int i = 0; i < 4; i++) o[i] = bits(pica.uni[3 - i]); else four24(o, pica.uni); }
+    if (pica.uni_at < 96) { pica.own[pica.uni_at >> 5] |= 1u << (pica.uni_at & 31); float *o = pica.cf[pica.uni_at]; if (f32) four32(o, pica.uni); else four24(o, pica.uni); }
     pica.uni_at++; pica.uni_n = 0;
 }
 static void write(uint32_t id, uint32_t value, uint32_t mask) {
@@ -48,6 +52,11 @@ static void write(uint32_t id, uint32_t value, uint32_t mask) {
 static uint32_t run_of(uint32_t id, const uint32_t *w, uint32_t n) {
     if (pica.imm_n || !n) return 0;
     uint32_t *to, at, mask, changed = 0;
+    if (id >= 0x2C1 && id <= 0x2C8) {       // constants: the one that was begun, then whole ones
+        uint32_t k = 0, each = R[0x2C0] >> 31 ? 4 : 3; while (pica.uni_n && k < n) constant(w[k++]);
+        for (; k + each <= n && pica.uni_at < 96; k += each, pica.uni_at++) { uint32_t c = pica.uni_at; pica.own[c >> 5] |= 1u << (c & 31); if (each == 4) four32(pica.cf[c], w + k); else four24(pica.cf[c], w + k); }
+        if (k) R[id] = w[k - 1]; return k;
+    }
     if (id >= 0x1C8 && id <= 0x1CF) {
         if (pica.light_kind >= 24) return 0;
         to = pica.light[pica.light_kind]; at = pica.light_at; mask = 255; pica.light_at += n;
@@ -59,11 +68,17 @@ static uint32_t run_of(uint32_t id, const uint32_t *w, uint32_t n) {
     if (id < 0x200) { pica.light_version += changed; pica.light_dirty |= 1u << pica.light_kind; } else pica.prog_version += changed;
     return n;
 }
+// The registers where writing one does more than keep the value
+static const uint8_t acts[0x300] = { [0x0E6] = 1, [0x0E8 ... 0x0EF] = 1, [0x1C5] = 1, [0x1C8 ... 0x1CF] = 1, [0x22E ... 0x22F] = 1, [0x232 ... 0x235] = 1, [0x23C ... 0x23D] = 1, [0x245] = 1, [0x2C0 ... 0x2C8] = 1, [0x2CB ... 0x2D3] = 1, [0x2D5 ... 0x2DD] = 1 };
 void pica_list(const uint32_t *w, uint32_t va, uint32_t bytes) {
     (void)va; uint32_t i = 0, n = bytes / 4;
     for (int jumps = 0; i + 1 < n;) {
         uint32_t v = w[i], h = w[i + 1], id = h & 0xffff, mask = h >> 16 & 15, more = h >> 20 & 0xff, seq = h >> 31; i += 2;
-        write(id, v, mask); int to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1;
+        if (mask == 15 && id < 0x300 && !acts[id] && !pica.imm_n) {
+            R[id] = v; if (!more) continue;
+            if (seq) { uint32_t k = more < n - i ? more : n - i; if (id + k < 0x300) { uint32_t j = 0; while (j < k && !acts[id + 1 + j]) j++; if (j == k) { for (j = 0; j < k; j++) R[id + 1 + j] = w[i + j]; i += k + (more & 1); continue; } } }
+        } else write(id, v, mask);
+        int to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1;
         uint32_t k = 0; if (!seq && mask == 15 && more) { k = run_of(id, w + i, more < n - i ? more : n - i); i += k; }
         for (; k < more && i < n && to < 0; k++, i++) { if (seq) id++; write(id, w[i], mask); to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1; }
         if (more & 1) i++;

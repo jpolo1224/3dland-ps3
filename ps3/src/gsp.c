@@ -4,6 +4,7 @@
 #include "rsx.h"
 #include <malloc.h>
 #include <stdio.h>
+#include <sys/systime.h>
 #include <ppu-lv2.h>
 #include <lv2/mutex.h>
 #include <lv2/cond.h>
