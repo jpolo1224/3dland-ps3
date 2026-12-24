@@ -26,6 +26,10 @@ static int new_one(u32 a, u32 b, u32 c, u32 d, u32 e) {
 }
 #define R pica.reg
 static u64 spent_marks, spent_match, spent_vertices, sent_bytes;
+// where the drawing's own time goes, part by part
+enum { S_READ, S_TARGET, S_PROGRAMS, S_TEXTURES, S_TABLES, S_SEND, S_VERTICES, S_KEEP, S_AGAIN, S_MIDDLE, S_COPIES, S_SHOW, S_PARTS };
+static u64 part_time[S_PARTS], part_from; static u32 part_now = S_READ, tables_sent;
+static void into(u32 p) { u64 t = k_tb(); part_time[part_now] += t - part_from; part_from = t; part_now = p; }
 static u32 frame, between, lists, draws, dropped, shows, textures, texture_bytes, decodes, slow; static int ready;
 static inline u32 fbits(float f) { union { float f; u32 u; } x = { f }; return x.u; }
 static u32 hash(const u32 *w, u32 n) { u32 h = 2166136261u; while (n--) h = (h ^ *w++) * 16777619u; return h ^ h >> 15; }
@@ -201,7 +205,7 @@ static void bind_tables(const FpKey *k) {
     static u32 rows[32 * 256] __attribute__((aligned(16))), offset, turn, fog = ~0u; static int first = 1; int change = first;
     if (k->light) { u32 d = first ? 0xffffff : pica.light_dirty & 0xffffff; first = 0; pica.light_dirty = 0; for (int l = 0; l < 24; l++) if (d >> l & 1) { fp_table(rows + l * 256, pica.light[l]); change = 1; } }
     if (fog != pica.fog_version) { fog = pica.fog_version; fp_fog(rows + 24 * 256, pica.fog); change = 1; }
-    if (change || turn != rsx_turn) { memcpy(rsx_ring(25 * 1024, &offset), rows, 25 * 1024); turn = rsx_turn; rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); }
+    if (change || turn != rsx_turn) { tables_sent++; memcpy(rsx_ring(25 * 1024, &offset), rows, 25 * 1024); turn = rsx_turn; rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); }
     set_texture(3, offset, ARGB_ROWS, 1, 256, 32, 1024, 3 | 3 << 8 | 3 << 16, ON, 1 << 24 | 1 << 16 | CONV);
 }
 
@@ -330,10 +334,10 @@ static void start_top(void) {
     rec.on = rec.whole = 1; rec.n = rec.from = 0; rec.used = 0; interp_start(); forget(); vp_turn = ++vp_turns; vp_used = 0; target_set = 0;
 }
 static void gpu_soon(void);
-static void draw(int kind) {
+static void draw_it(int kind) {
     u32 count = kind == 2 ? pica.imm_n : R[0x228]; if (!ready || !count) return;
     if (soon.on) gpu_soon();
-    static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
+    into(S_TARGET); static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
     if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? touching ? TOUCH : TOP : OTHER;     // the stocked item is drawn on the touch screen as if on the upper one
     if (what == TOP && part == 2) start_top();
     if (what == TOP && part == 1) return;       // the other eye's picture: a television has no use for it
@@ -360,15 +364,15 @@ static void draw(int kind) {
     if (keep) { rsx_aside(rec.buf + rec.used); k->at = rec.used; } keeping = keep;
     if (!bind_target(what)) goto lost;
     VpIn in[16]; if (kind == 2) { memset(in, 0, sizeof in); memset(attr, 0, sizeof attr); nattr = 0; } else read_layout(in);
-    Fp *f = find_fp(); const FpKey *key = &fps[last_fp].k; Vp *v = find_vp(in, f->vary); if (f->bad || v->bad) goto lost;
+    into(S_PROGRAMS); Fp *f = find_fp(); const FpKey *key = &fps[last_fp].k; Vp *v = find_vp(in, f->vary); if (f->bad || v->bad) goto lost;
     u32 bytes = f->words * 4 + 25 * 1024 + count * 2 + 4096; if (kind == 2) bytes += count * 192; else for (int l = 0; l < 12; l++) bytes += n * buffers[l].stride + 256;
     for (int a = 0; a < nattr; a++) if (attr[a].kind == 2) bytes += n * 16 + 128;
-    rsx_reserve(bytes); bind_textures(key->tex); if (key->light || (key->buffer & 7) == 5) bind_tables(key); else state(NV40TCL_TEX_ENABLE(3), 0);
-    static float num[FPN_COUNT][4]; fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(what == TOUCH && single);
+    rsx_reserve(bytes); into(S_TEXTURES); bind_textures(key->tex); into(S_TABLES); if (key->light || (key->buffer & 7) == 5) bind_tables(key); else state(NV40TCL_TEX_ENABLE(3), 0);
+    into(S_SEND); static float num[FPN_COUNT][4]; fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(what == TOUCH && single);
     float rest[6][4] = { { 0, 1, .5f, -1 }, { 0, 1, 0, 0 }, { 1, 0, 0, 0 }, { 0, 0, 2, 1 }, { 0, 0, 0, 1 }, { 128, -256, 0, 0 } };
     if (colour->turned) memcpy(rest[1], fix, sizeof fix); else { static const float plain[2][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 } }; memcpy(rest[1], plain, sizeof plain); }
     if (!keep) { constants(0, (const float (*)[4])pica.cf, 96); constants(VPC_K, (const float (*)[4])rest, 6); }
-    u32 used = v->inputs, have = 0;
+    into(S_VERTICES); u32 used = v->inputs, have = 0;
     if (kind == 2) {
         u32 at; u64 perm = R[0x2BB] | (u64)R[0x2BC] << 32; int m = (R[0x242] & 15) + 1; if (m > 12) m = 12; memcpy(rsx_ring(count * 192, &at), pica_imm, count * 192);
         for (int a = 0; a < m; a++) { int s = perm >> 4 * a & 15; if (used >> s & 1) { array(s, 1, at + 16 * a, 192, 4, 2); have |= 1u << s; } }
@@ -384,7 +388,7 @@ static void draw(int kind) {
     for (u32 at = 0; at < count;) { u32 m = (count - at + 255) / 256; if (m > 1000) m = 1000; rsx_word(0x40000000 | m << 18 | reg); while (m--) { u32 q = count - at < 256 ? count - at : 256; rsx_word((q - 1) << 24 | at); at += q; } }
     rsx_reg(NV40TCL_BEGIN_END, 0);
     if (!keep) return;
-    keeping = 0; k->n = rsx_aside_end() - (rec.buf + rec.used); if (k->n > 7600) k_fatal("a draw of %u words", k->n);
+    into(S_KEEP); keeping = 0; k->n = rsx_aside_end() - (rec.buf + rec.used); if (k->n > 7600) k_fatal("a draw of %u words", k->n);
     rec.used += k->n; rec.n++; memcpy(k->rest, rest, sizeof rest); k->cf = id->cf;
     memcpy(id->cf, pica.cf, sizeof id->cf); memcpy(id->own, pica.own, 12); memset(pica.own, 0, 12);
     id->key[0] = kind == 2 ? 0x10000 | R[0x2BA] : R[0x2BA] & 0xffff; id->key[1] = R[0x203]; id->key[2] = R[0x227]; id->key[3] = count; id->key[4] = R[0x80] & 7 ? R[0x85] : 0; id->key[5] = R[0x11D];
@@ -392,10 +396,11 @@ static void draw(int kind) {
 lost:
     dropped++; keeping = 0; if (keep) { rsx_aside_end(); interp_undo(); forget(); target_set = 0; }
 }
+static void draw(int kind) { draw_it(kind); into(S_READ); }
 void pica_draw(int indexed) { draw(indexed); }
 void pica_draw_imm(void) { draw(2); }
 const uint32_t *pica_jump(uint32_t pa, uint32_t bytes) { u32 va = pa_to_va(pa); if (!va) return 0; return P(va); }
-void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; pica_list(w, va, bytes); if (ready) rsx_submit(); }
+void gpu_list(const u32 *w, u32 va, u32 bytes) { lists++; part_from = k_tb(); part_now = S_READ; pica_list(w, va, bytes); if (ready) rsx_submit(); }
 
 // ---- copies
 enum { PLAIN, OVER /* the touch screen's layer */, PAINT /* the menu */ };
@@ -435,7 +440,7 @@ static Surf *picture(Surf *list, int i, u32 out, u32 w, u32 h, int turned) {
     Surf *p = &list[i]; if (p->mem && (p->w != w || p->h != h || p->turned != turned)) { retire(p->mem); p->mem = 0; }
     if (!p->mem) make(p, out, w, h, turned, 0, 1); p->addr = out; return p;
 }
-void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
+static void transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
     if (new_one(in, out, id, od, flags)) k_log("transfer %08x (%ux%u) -> %08x (%ux%u) %08x", in, id & 0xffff, id >> 16, out, od & 0xffff, od >> 16, flags);
     Surf *s = inside(in); u32 w = od & 0xffff, h = od >> 16; if (touching && w == 240 && h == 320) s = &touch_c; if (!ready || !s || !w || !h) return;
     int across = flags >> 24 & 3 ? 2 : 1, down = (flags >> 24 & 3) == 2 ? 2 : 1, touch_one = 0; w /= across; h /= down; u32 row = s == &touch_c ? 0 : (in - s->addr) / (s->w * 4);
@@ -452,12 +457,13 @@ void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) {
         u64 t0 = k_tb(); int same = interp_match(); spent_match += k_tb() - t0; int two = same && rec.whole && top && rec.n, n = rec.n; rec.on = 0; if (!rec.whole) interp_forget();
         static int more = -1; if (more < 0) { more = 0; FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/slower.txt", "r"); if (f) { if (fscanf(f, "%d", &more) != 1 || more < 0 || more > 100) more = 0; fclose(f); k_log("a picture between takes %d ms longer, as asked", more); } }
         if (two && more) sysUsleep(more * 1000);     // to try this out where everything is fast
-        if (two) { play(1); take(s, picture(mids, i, out, w, h, 1), x, y, sw, sh, across > 1); mids[i].ready = 1; between++; }
-        rec.n = n; play(0); rec.n = 0; rec.used = 0; vp_turn = ++vp_turns; vp_used = 0; forget(); fixed_state();
+        into(S_MIDDLE); if (two) { play(1); take(s, picture(mids, i, out, w, h, 1), x, y, sw, sh, across > 1); mids[i].ready = 1; between++; }
+        into(S_AGAIN); rec.n = n; play(0); into(S_COPIES); rec.n = 0; rec.used = 0; vp_turn = ++vp_turns; vp_used = 0; forget(); fixed_state();
     }
     if (s->clear) { Surf *c = colour, *z = zeta; Surf none = { 0 }; colour = s; zeta = &none; rsx_room(); set_target(s->offset, s->pitch, s->offset, s->pitch, s->pw, s->ph, s->samples); clear(); colour = c; zeta = z; }
     take(s, p, x, y, sw, sh, across > 1); if (touch_one) p->touch = touch; if (top) { p->hud = hud_seen(); if (part != 1) part = 1; }
 }
+void gpu_transfer(u32 in, u32 out, u32 id, u32 od, u32 flags) { part_from = k_tb(); part_now = S_COPIES; transfer(in, out, id, od, flags); into(S_READ); }
 // What never changes. Showing a frame puts the RSX's registers back to the system's defaults, so nothing sent before it
 // counts any more (programs and their numbers stay).
 static void fixed_state(void) {
@@ -491,7 +497,7 @@ static void paint_menu(float top, float squash) {
         u32 v = menu_pieces[i].colour; col[0][0] = (v >> 16 & 255) / 255.f; col[0][1] = (v >> 8 & 255) / 255.f; col[0][2] = (v & 255) / 255.f; col[0][3] = (v >> 24) / 255.f; rsx_room(); rsx_reserve(8192 + (j - i) * 64); use_fp(&ui_fp, (const float (*)[4])col); corners(c, (j - i) * 4); i = j;
     }
 }
-static void compose(u32 top_at, u32 bottom_at, int middle) {
+static void compose_it(u32 top_at, u32 bottom_at, int middle) {
     const Surf *a = 0, *b = 0; for (int i = 0; i < npics; i++) { if (pics[i].addr == top_at && pics[i].mem) a = middle && mids[i].ready ? &mids[i] : &pics[i]; if (pics[i].addr == bottom_at && pics[i].mem) b = &pics[i]; }
     int hud = 0; for (int i = 0; i < npics; i++) if (pics[i].addr == top_at) hud = pics[i].hud;
     rsx_room(); float W = rsx_w, H = rsx_h, squash = set[S_SHAPE] ? .75f : 1, top = H * (1 - squash) / 2; set_target(rsx_back(), W * 4, rsx_back(), W * 4, W, H, 1); target_set = 0;
@@ -511,6 +517,7 @@ static void compose(u32 top_at, u32 bottom_at, int middle) {
     }
     hud_on = single && b && b->touch.kind == SCREEN_HUD && hud; paint_menu(top, squash); rsx_show(); fixed_state(); shows++;
 }
+static void compose(u32 top_at, u32 bottom_at, int middle) { u32 p = part_now; into(S_SHOW); compose_it(top_at, bottom_at, middle); into(p); }
 static Surf *const lone[] = { &touch_c, &touch_z };
 static void settle(void) {                      // what the player set since
     int l = set[S_LINES] ? 1080 : 720; if (lines == l && smooth_edges == set[S_AA] && two == set[S_TWO_SCREENS]) return; if (menu_open) return;     // the game waits behind the options and could not fill new pictures
@@ -538,6 +545,8 @@ void gpu_times(void) {        // where the time of the last ten seconds went, fo
     static u64 was[9]; static u32 f0, s0, d0; u64 v[9] = { k_tb(), k_ran, worked, rsx_waited, rsx_flip_waited, spent_match, spent_marks, spent_vertices, sent_bytes }; u32 f = frame - f0, s = shows - s0, d = draws - d0; float ms[9];
     for (int i = 0; i < 9; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
     k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
+    static u64 then[S_PARTS]; static u32 t0; float q[S_PARTS]; for (int i = 0; i < S_PARTS; i++) { q[i] = (part_time[i] - then[i]) / 79800.f / f; then[i] = part_time[i]; }
+    k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11]); t0 = tables_sent;
 }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
