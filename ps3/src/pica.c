@@ -44,12 +44,28 @@ static void write(uint32_t id, uint32_t value, uint32_t mask) {
     case 0x2D6 ... 0x2DD: { uint32_t *p = &pica.swz[pica.swz_at++ & 127]; if (*p != v) { *p = v; pica.prog_version++; } break; }
     }
 }
+// Tables, the program and its descriptors come as long runs of words for one register: taken in one go. Returns how many.
+static uint32_t run_of(uint32_t id, const uint32_t *w, uint32_t n) {
+    if (pica.imm_n || !n) return 0;
+    uint32_t *to, at, mask, changed = 0;
+    if (id >= 0x1C8 && id <= 0x1CF) {
+        if (pica.light_kind >= 24) return 0;
+        to = pica.light[pica.light_kind]; at = pica.light_at; mask = 255; pica.light_at += n;
+    } else if (id >= 0x2CC && id <= 0x2D3) { to = pica.prog; at = pica.prog_at; mask = 4095; pica.prog_at += n; }
+    else if (id >= 0x2D6 && id <= 0x2DD) { to = pica.swz; at = pica.swz_at; mask = 127; pica.swz_at += n; }
+    else return 0;
+    for (uint32_t i = 0; i < n; i++) { uint32_t *p = &to[(at + i) & mask], v = w[i]; if (*p != v) { *p = v; changed++; } }
+    R[id] = w[n - 1]; if (!changed) return n;
+    if (id < 0x200) { pica.light_version += changed; pica.light_dirty |= 1u << pica.light_kind; } else pica.prog_version += changed;
+    return n;
+}
 void pica_list(const uint32_t *w, uint32_t va, uint32_t bytes) {
     (void)va; uint32_t i = 0, n = bytes / 4;
     for (int jumps = 0; i + 1 < n;) {
         uint32_t v = w[i], h = w[i + 1], id = h & 0xffff, mask = h >> 16 & 15, more = h >> 20 & 0xff, seq = h >> 31; i += 2;
         write(id, v, mask); int to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1;
-        for (uint32_t k = 0; k < more && i < n && to < 0; k++, i++) { if (seq) id++; write(id, w[i], mask); to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1; }
+        uint32_t k = 0; if (!seq && mask == 15 && more) { k = run_of(id, w + i, more < n - i ? more : n - i); i += k; }
+        for (; k < more && i < n && to < 0; k++, i++) { if (seq) id++; write(id, w[i], mask); to = id == 0x23C ? 0 : id == 0x23D ? 1 : -1; }
         if (more & 1) i++;
         if (to < 0) continue;
         uint32_t at = (R[0x23A + to] & 0x1fffffff) << 3, size = (R[0x238 + to] & 0x1fffff) << 3;

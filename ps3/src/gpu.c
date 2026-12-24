@@ -201,11 +201,28 @@ static void bind_textures(u32 tex) {
         set_texture(u, t->offset, ARGB, levels, w, h, 0, wrap, ON | least << 19 | most << 7, mag << 24 | min << 16 | CONV | bias);
     }
 }
+// The game goes round the same few dozen sets of light tables in every picture. A set stays in graphics memory, known by what
+// is in it; a set used by either of the last two pictures is not written over.
+typedef struct { u32 a, b; } Sum;
+static Sum sum_of(const u32 *w, u32 n) { u32 a = 1, b = 2; while (n--) { a = (a << 5 | a >> 27) + *w++; b = ((b ^ a) << 11 | (b ^ a) >> 21) + a * 5; } return (Sum){ a, b }; }
 static void bind_tables(const FpKey *k) {
-    static u32 rows[32 * 256] __attribute__((aligned(16))), offset, turn, fog = ~0u; static int first = 1; int change = first;
-    if (k->light) { u32 d = first ? 0xffffff : pica.light_dirty & 0xffffff; first = 0; pica.light_dirty = 0; for (int l = 0; l < 24; l++) if (d >> l & 1) { fp_table(rows + l * 256, pica.light[l]); change = 1; } }
-    if (fog != pica.fog_version) { fog = pica.fog_version; fp_fog(rows + 24 * 256, pica.fog); change = 1; }
-    if (change || turn != rsx_turn) { tables_sent++; memcpy(rsx_ring(25 * 1024, &offset), rows, 25 * 1024); turn = rsx_turn; rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); }
+    enum { SETS = 64, BYTES = 25 * 1024 };
+    static u32 rows[32 * 256] __attribute__((aligned(16))), offset, turn, fog = ~0u; static Sum row[25], in[25] /* what `rows` holds */; static int first = 1, slot = -1; int change = first;
+    static struct { Sum of; u32 turn, at; void *p; } kept_sets[SETS]; static int nsets;
+    if (first) { memset(in, 0, sizeof in); for (int l = 0; l < 24; l++) row[l] = sum_of(pica.light[l], 256); pica.light_dirty = 0; first = 0; }
+    if (k->light && pica.light_dirty) { u32 d = pica.light_dirty & 0xffffff; pica.light_dirty = 0; for (int l = 0; l < 24; l++) if (d >> l & 1) { row[l] = sum_of(pica.light[l], 256); change = 1; } }
+    if (fog != pica.fog_version) { fog = pica.fog_version; row[24] = sum_of(pica.fog, 128); change = 1; }
+    if (change || (slot < 0 && turn != rsx_turn)) {
+        Sum of = sum_of((const u32 *)row, 50); int old = -1; slot = -1;
+        for (int i = 0; i < nsets; i++) { if (kept_sets[i].of.a == of.a && kept_sets[i].of.b == of.b) { slot = i; break; } if (kept_sets[i].turn + 2 <= rsx_turn && (old < 0 || kept_sets[i].turn < kept_sets[old].turn)) old = i; }
+        if (slot < 0) {
+            for (int l = 0; l < 25; l++) if (in[l].a != row[l].a || in[l].b != row[l].b) { in[l] = row[l]; if (l < 24) fp_table(rows + l * 256, pica.light[l]); else fp_fog(rows + 24 * 256, pica.fog); }
+            if (nsets < SETS && (kept_sets[nsets].p = rsx_alloc(BYTES, &kept_sets[nsets].at))) old = nsets++;
+            tables_sent++; if (old >= 0) { memcpy(kept_sets[old].p, rows, BYTES); kept_sets[old].of = of; slot = old; } else { memcpy(rsx_ring(BYTES, &offset), rows, BYTES); turn = rsx_turn; }
+            rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
+        }
+    }
+    if (slot >= 0) { kept_sets[slot].turn = rsx_turn; offset = kept_sets[slot].at; }
     set_texture(3, offset, ARGB_ROWS, 1, 256, 32, 1024, 3 | 3 << 8 | 3 << 16, ON, 1 << 24 | 1 << 16 | CONV);
 }
 
