@@ -23,13 +23,22 @@ static unsigned frame, time_frame;
 int hud_seen(void) { return time_frame && frame - time_frame < 16; }
 
 // a texture by what is in it: the same for every player (3DNewLand's keys)
-static struct { uint32_t va, dim, fmt, key; } keys[96]; static int nkeys;
+// The same few dozen come in every picture, so what they are is kept, and 64 of the words tell whether one is still the same.
+static struct { uint32_t va, dim, fmt, key, some; } keys[128]; static unsigned nkeys;
+static uint32_t whole_key(uint32_t va, uint32_t w, uint32_t h, uint32_t fmt, uint32_t n) { uint32_t k = 2166136261u ^ (w << 20 | h << 8 | fmt); for (uint32_t i = 0; i < n; i += 4) k = (k ^ rd32(va + i)) * 16777619u; return k ? k : 1; }
 static uint32_t key_of(void) {
     static const uint8_t bits[16] = { 32, 24, 16, 16, 16, 16, 16, 8, 8, 8, 4, 4, 4, 8 }; if (!(R[0x80] & 1)) return 0;
     uint32_t dim = R[0x82], w = dim >> 16 & 0x7ff, h = dim & 0x7ff, fmt = R[0x8E] & 15, n = w * h * bits[fmt] / 8, va = pa_to_va((R[0x85] & 0xfffffff) << 3); if (!n || va < 0x14000000u || va >= 0x1F600000u) return 0; if (n > 0x10000) n = 0x10000;
-    for (int i = 0; i < nkeys; i++) if (keys[i].va == va && keys[i].dim == dim && keys[i].fmt == fmt) return keys[i].key;
-    uint32_t k = 2166136261u ^ (w << 20 | h << 8 | fmt); for (uint32_t i = 0; i < n; i += 4) k = (k ^ rd32(va + i)) * 16777619u; if (!k) k = 1;
-    if (nkeys < 96) { keys[nkeys].va = va; keys[nkeys].dim = dim; keys[nkeys].fmt = fmt; keys[nkeys++].key = k; } return k;
+    uint32_t some = 7, step = n / 64 & ~3u; if (step < 4) step = 4; for (uint32_t i = 0; i + step <= n; i += step) some = (some << 5 | some >> 27) * 9 + rd32(va + i + (i / step * 4) % step);
+    int at = -1; for (int i = 0; i < 128; i++) if (keys[i].va == va && keys[i].dim == dim && keys[i].fmt == fmt) { at = i; break; }
+    if (at >= 0 && keys[at].some == some) {
+#ifdef KEEP_CHECK
+        extern unsigned key_wrong, key_same; key_same++; key_wrong += keys[at].key != whole_key(va, w, h, fmt, n);
+#endif
+        return keys[at].key;
+    }
+    if (at < 0) at = nkeys++ & 127;
+    keys[at].va = va; keys[at].dim = dim; keys[at].fmt = fmt; keys[at].some = some; return keys[at].key = whole_key(va, w, h, fmt, n);
 }
 typedef struct { float x0, x1, y0, y1, w0, w1; int front; float u0, u1, v0, v1; } Box;
 static int layout_camera(void) { const float *c = pica.cf[0], *d = pica.cf[3]; return c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] == 0 && d[1] == -1 && d[2] == 0 && d[3] == 0; }
@@ -154,7 +163,7 @@ static const uint32_t menus[] = { 0x4f79fdd0, 0x6f4d42ec, 0x0573b779, 0x4ea50f87
 static uint32_t had[64]; static int nhad, any, item; static float box[HUD_PIECES][4];
 static int count(const uint32_t *l, int n) { int c = 0; for (int i = 0; i < nhad; i++) c += in(l, n, had[i]); return c; }
 #define COUNT(l) count(l, sizeof l / 4)
-void touch_begin(void) { buttons_seen_begin(); nhad = any = item = nkeys = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
+void touch_begin(void) { buttons_seen_begin(); nhad = any = item = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
 int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
     uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
     Box b; int there = shade_all(ids, first, n, sent, 0, &b) && b.front;
@@ -184,5 +193,5 @@ void touch_end(void) {
     int map_was = touch.map; buttons_seen_end();
     touch.menu = COUNT(menus) >= (COUNT(guide) < 2 ? 1 : 3); touch.course = COUNT(course) >= 2; touch.map = COUNT(map) >= 2; touch.item = item; memcpy(touch.box, box, sizeof box);
     if (touch.menu || !touch.map) map_open = 0;
-    touch.kind = touch.menu || (touch.map && map_open) ? SCREEN_MENU : touch.course ? SCREEN_HUD : SCREEN_NONE; frame++; nkeys = 0; if (touch.map && !map_was) mods_map();
+    touch.kind = touch.menu || (touch.map && map_open) ? SCREEN_MENU : touch.course ? SCREEN_HUD : SCREEN_NONE; frame++; if (touch.map && !map_was) mods_map();
 }
