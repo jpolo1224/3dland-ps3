@@ -26,7 +26,7 @@ int hud_seen(void) { return time_frame && frame - time_frame < 16; }
 // The same few dozen come in every picture, so what they are is kept, and 64 of the words tell whether one is still the same.
 static struct { uint32_t va, dim, fmt, key, some; } keys[128]; static unsigned nkeys;
 static uint32_t whole_key(uint32_t va, uint32_t w, uint32_t h, uint32_t fmt, uint32_t n) { uint32_t k = 2166136261u ^ (w << 20 | h << 8 | fmt); for (uint32_t i = 0; i < n; i += 4) k = (k ^ rd32(va + i)) * 16777619u; return k ? k : 1; }
-static uint32_t key_of(void) {
+static uint32_t find_key(void) {
     static const uint8_t bits[16] = { 32, 24, 16, 16, 16, 16, 16, 8, 8, 8, 4, 4, 4, 8 }; if (!(R[0x80] & 1)) return 0;
     uint32_t dim = R[0x82], w = dim >> 16 & 0x7ff, h = dim & 0x7ff, fmt = R[0x8E] & 15, n = w * h * bits[fmt] / 8, va = pa_to_va((R[0x85] & 0xfffffff) << 3); if (!n || va < 0x14000000u || va >= 0x1F600000u) return 0; if (n > 0x10000) n = 0x10000;
     uint32_t some = 7, step = n / 64 & ~3u; if (step < 4) step = 4; for (uint32_t i = 0; i + step <= n; i += step) some = (some << 5 | some >> 27) * 9 + rd32(va + i + (i / step * 4) % step);
@@ -40,6 +40,7 @@ static uint32_t key_of(void) {
     if (at < 0) at = nkeys++ & 127;
     keys[at].va = va; keys[at].dim = dim; keys[at].fmt = fmt; keys[at].some = some; return keys[at].key = whole_key(va, w, h, fmt, n);
 }
+static int key_known; static uint32_t key_of(void) { static uint32_t k; if (!key_known) { k = find_key(); key_known = 1; } return k; }       // asked for several times in one draw
 typedef struct { float x0, x1, y0, y1, w0, w1; int front; float u0, u1, v0, v1; } Box;
 static int layout_camera(void) { const float *c = pica.cf[0], *d = pica.cf[3]; return c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] == 0 && d[1] == -1 && d[2] == 0 && d[3] == 0; }
 static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
@@ -66,7 +67,7 @@ static int deep(const uint32_t *ids, uint32_t first, uint32_t n, int sent) {
     return 0;
 }
 static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int only_flat, Box *b) {
-    if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (!sent) shade_begin();
+    if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (sent) shade_program(); else shade_begin();
     uint32_t range = n, of = ((pica.prog_version * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart
     if (ids) { uint32_t hi = 0; for (uint32_t i = 0; i < n; i++) if (ids[i] > hi) hi = ids[i]; range = hi - first + 1; }
     unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); looks[l].deep = 0; }
@@ -150,6 +151,7 @@ static int flat(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Place
     return 1;
 }
 int top_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, float fix[2][4]) {
+    key_known = 0;
     Place p = { 1, 1, 0, 0 }; still = 0; int depth = R[0x107] & 1, shadow = (R[0x100] & 3) == 3; uint32_t t = (R[0x85] & 0xfffffff) << 3;
     if (depth && !shadow) { if (!world(&p)) p.sy = SQUEEZE; }
     else if (!depth && !(R[0x80] & 1 && t >= 0x18000000u && t < 0x18600000u)) { int k = flat(ids, first, n, sent, &p); if (k == 3) return 0; if (!k && !world(&p)) p = (Place){ 1, 1, 0, 0 }; }
@@ -166,7 +168,7 @@ static int count(const uint32_t *l, int n) { int c = 0; for (int i = 0; i < nhad
 #define COUNT(l) count(l, sizeof l / 4)
 void touch_begin(void) { buttons_seen_begin(); nhad = any = item = 0; for (int i = 0; i < HUD_PIECES; i++) { box[i][0] = box[i][2] = 1e9f; box[i][1] = box[i][3] = -1e9f; } }
 int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *restart) {
-    uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
+    key_known = 0; uint32_t k = key_of(); *restart = 0; if (k && !in(had, nhad, k) && nhad < 64) had[nhad++] = k;
     Box b; int there = shade_all(ids, first, n, sent, 0, &b) && b.front;
     if (there) {        // not all of it is drawn with the touch screen's own view
         float vw = pica_f24(R[0x41]), vh = pica_f24(R[0x43]); int vx = R[0x68] & 0x3ff, vy = R[0x68] >> 16 & 0x3ff; if (vx & 0x200) vx -= 0x400; if (vy & 0x200) vy -= 0x400;
