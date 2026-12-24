@@ -1,6 +1,7 @@
 // The 3DS's graphics service: the queue the game puts its graphics commands in, the interrupts it waits for, and
 // which picture each screen shows. After 3DNewLand's native/runtime/gsp.c (GPL-3.0-or-later).
 #include "g3.h"
+#include "rsx.h"
 #include <malloc.h>
 #include <stdio.h>
 #include <ppu-lv2.h>
