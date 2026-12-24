@@ -551,10 +551,10 @@ static void aside(void (*fn)(void)) {           // the television's picture is p
 }
 static void show_soon(void) { compose(soon.top, soon.bottom, 0); }
 static void show_now(void) { int m = 0; for (int i = 0; i < npics; i++) m |= pics[i].addr == last_top && mids[i].ready; compose(last_top, last_bottom, 1); soon.on = m; soon.top = last_top; soon.bottom = last_bottom; }
-static void gpu_soon(void) { if (rsx_flipping()) return; soon.on = 0; aside(show_soon); }
-void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; settle(); if (rec.on) { play_plain(); rec.on = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
+static void gpu_soon(void) { if (rsx_flipping()) return; part_from = k_tb(); soon.on = 0; aside(show_soon); }
+void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; part_from = k_tb(); settle(); if (rec.on) { play_plain(); rec.on = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
 int gpu_waits(void) { if (ready && soon.on) gpu_soon(); return soon.on; }
-void gpu_show(u32 top, u32 bottom) { if (!ready) return; settle(); static int stuck, held; if (!touching) held = 0; else if (++held > 3) { touching = held = 0; part = 2; } if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
+void gpu_show(u32 top, u32 bottom) { if (!ready) return; part_from = k_tb(); settle(); static int stuck, held; if (!touching) held = 0; else if (++held > 3) { touching = held = 0; part = 2; } if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
 void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); hd_status(); }
 u32 gpu_shows(void) { return shows; }
 void gpu_worked(u64 t) { worked += t; }
