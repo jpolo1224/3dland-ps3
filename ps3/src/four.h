@@ -7,7 +7,7 @@ typedef float V4 __attribute__((vector_size(16), may_alias)); typedef int32_t I4
 #ifdef __PPU__
 #include <altivec.h>
 #include <malloc.h>
-static inline int any(I4 m) { return vec_any_ne((__vector unsigned int)m, (__vector unsigned int){ 0, 0, 0, 0 }); }
+static inline int any(I4 m) { const __vector unsigned int none = { 0, 0, 0, 0 }; return vec_any_ne((__vector unsigned int)m, none); }
 #define TURN(v, by) ((V4)vec_sld((__vector unsigned char)(v), (__vector unsigned char)(v), by))
 #define LANE(v, n) ((V4)vec_splat((__vector float)(v), n))
 #define MIX(v, how) ((V4)vec_perm((__vector unsigned char)(v), (__vector unsigned char)(v), (__vector unsigned char)(how)))
