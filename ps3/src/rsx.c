@@ -74,7 +74,8 @@ static void flip_done(void) {
     if (refreshes != asked_at) next_flip();
 }
 static void on_flip(const u32 head) { (void)head; if (late_flips) late_done = 1; else flip_done(); }
-static void on_refresh(const u32 head) { (void)head; refreshes++; next_flip(); if (late_done) { late_done = 0; flip_done(); } }
+// A flip not told of for half a second never will be (the PS button's menu takes the screen, and the word can get lost there)
+static void on_refresh(const u32 head) { (void)head; refreshes++; if (flipping && refreshes - asked_at > 30) flip_done(); next_flip(); if (late_done) { late_done = 0; flip_done(); } }
 static int free_screen(void) { for (int i = 1; i <= nscreens; i++) { int b = (back + i) % nscreens; if (!busy[b]) return b; } return -1; }
 static void need_back(void) {                    // the console's own menu can keep the picture for itself: nothing waits for that twice
     if (have_back) return; int b = free_screen(); u32 f = flips;
