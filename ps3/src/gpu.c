@@ -339,7 +339,7 @@ static int keeps_up(void) {
     if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited; return !pace.off; }     // it was loading, or paused
     pace.sum += d; pace.slow += d > 79800ull * 40; if (++pace.n < 30) return !pace.off;
     int slow = pace.slow, each = pace.sum / 30 / 7980 /* tenths of a ms */, own = each < 300; u32 work = (worked - rsx_flip_waited - pace.work) / 30 / 79800; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
-    if (pace.off) { if (!pace.left && !own && slow < 3 && work < 20) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
+    if (pace.off) { if (!pace.left && !own && slow < 3 && work < 15) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
     else if (own) { pace.off = 1; pace.bad = 0; interp_forget(); }
     else if (each < 350 || work < 16) { /* as many as there should be, or it is not the drawing that takes so long */ pace.bad = 0; if (++pace.good == 60) pace.wait = 600; }
     else if (++pace.bad == 2) { pace.off = 1; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
