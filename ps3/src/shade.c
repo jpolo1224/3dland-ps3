@@ -248,9 +248,11 @@ static int quick(V4 v[48], float pos[4], float uv[2]) {       // 0: the long way
 }
 static inline uint32_t turn(uint32_t x, int n) { return x << n | x >> (32 - n); }
 static void add(Mark *m, const uint32_t *w, uint32_t n) { uint32_t a = m->a, b = m->b; while (n--) { a = turn(a, 5) + *w++; b = turn(b ^ a, 11) + a * 5; } m->a = a; m->b = b; }
-Mark shade_mark(uint32_t first, uint32_t n, int sent, const uint32_t *ids, uint32_t count, const uint32_t seen[3]) {
-    uint32_t id = pica_program(); Mark m = { id * 2654435761u + 1, id + 2 }; uint32_t w[4] = { sent ? count | 1u << 31 : count, R[0x2BA] & 0xffff, R[0x2BD], R[0x4F] & 7 }; add(&m, w, 4); add(&m, seen, 3); add(&m, &R[0x2B0], 5); add(&m, &R[0x2BB], 2); add(&m, &R[0x50], 7);
-    for (int r = 0; r < 96; r++) if (seen[r >> 5] >> (r & 31) & 1) add(&m, (const uint32_t *)pica.cf[r], 4);
+Mark shade_mark(Mark m, const uint32_t seen[3]) {
+    add(&m, seen, 3); for (int w = 0; w < 3; w++) { int r = w * 32; for (uint32_t s = seen[w]; s; s >>= 1, r++) if (s & 1) add(&m, (const uint32_t *)pica.cf[r], 4); } return m;
+}
+Mark shade_shape(uint32_t first, uint32_t n, int sent, const uint32_t *ids, uint32_t count) {
+    uint32_t id = pica_program(); Mark m = { id * 2654435761u + 1, id + 2 }; uint32_t w[4] = { sent ? count | 1u << 31 : count, R[0x2BA] & 0xffff, R[0x2BD], R[0x4F] & 7 }; add(&m, w, 4); add(&m, &R[0x2B0], 5); add(&m, &R[0x2BB], 2); add(&m, &R[0x50], 7);
     if (sent) { int k = (R[0x242] & 15) + 1; if (k > 12) k = 12; w[0] = k; add(&m, w, 1); for (uint32_t i = 0; i < count; i++) add(&m, (const uint32_t *)pica_imm[i], 4 * k); return m; }
     add(&m, &R[0x201], 2); add(&m, (const uint32_t *)usual, 4 * (nattr < 16 ? nattr : 16));
     for (int l = 0; l < 12; l++) {

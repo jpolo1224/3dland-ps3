@@ -60,7 +60,7 @@ static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent,
 }
 // Most of the flat pieces are the same as a picture ago, and running their program for every corner took longer than all else
 // here: what they came to is kept.
-static struct { Mark m[4]; Box b[4]; uint32_t turn; } kept[256]; static struct { uint32_t of, seen[3], deep; } looks[64]; static unsigned nlooks; unsigned shade_runs, shade_kept, shade_deep, shade_corners; ShadeMost shade_most;
+static struct { Mark m[4]; Box b[4]; uint32_t turn; } kept[512]; static struct { uint32_t of, deep; } looks[64]; static struct { Mark of; uint32_t seen[3]; } shapes[512][2]; static uint8_t shape_turn[512]; static unsigned nlooks; unsigned shade_runs, shade_kept, shade_deep, shade_corners; ShadeMost shade_most;
 // Three corners at different depths, or one behind the camera: not flat, whatever the others are.
 static int deep(const uint32_t *ids, uint32_t first, uint32_t n, int sent) {
     float w0 = 1e30f, w1 = 0; for (int i = 0; i < 3; i++) {
@@ -73,7 +73,7 @@ static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, 
     if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (sent) shade_program(); else shade_begin();
     uint32_t range = n, of = ((pica_program() * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart
     if (ids) { uint32_t hi = 0; for (uint32_t i = 0; i < n; i++) if (ids[i] > hi) hi = ids[i]; range = hi - first + 1; }
-    unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); looks[l].deep = 0; }
+    unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; looks[l].deep = 0; }
     if (only_flat && looks[l].deep) {      // the last one that was drawn like this was not flat: likely this one is not either
         if (deep(ids, first, n, sent)) {
 #ifdef KEEP_CHECK
@@ -84,7 +84,10 @@ static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, 
         looks[l].deep = 0;
     }
     if (range > 4096) { shade_run(ids, first, n, sent, b); shade_runs++; return 1; }
-    Mark m = shade_mark(first, range, sent, ids, n, looks[l].seen); int k = (m.a ^ m.b >> 9) & 255;
+    // which constants count is kept for each shape: with those of all that one program ever drew, one that moves changed the marks of all
+    Mark shape = shade_shape(first, range, sent, ids, n); int at = (shape.a ^ shape.b >> 7) & 511, way = shapes[at][1].of.a == shape.a && shapes[at][1].of.b == shape.b; uint32_t *seen_of;
+    if (!way && (shapes[at][0].of.a != shape.a || shapes[at][0].of.b != shape.b)) { way = shape_turn[at]++ & 1; shapes[at][way].of = shape; memset(shapes[at][way].seen, 0, 12); } seen_of = shapes[at][way].seen;
+    Mark m = shade_mark(shape, seen_of); int k = (m.a ^ m.b >> 9) & 511;
     for (int w = 0; w < 4; w++) if (kept[k].m[w].a == m.a && kept[k].m[w].b == m.b) {
         *b = kept[k].b[w]; shade_kept++;
 #ifdef KEEP_CHECK
@@ -92,8 +95,8 @@ static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, 
 #endif
         return 1;
     }
-    memset(shade_seen, 0, sizeof shade_seen); shade_run(ids, first, n, sent, b); shade_runs++; shade_corners += n; if (n > shade_most.n) shade_most = (ShadeMost){ n, range, R[0x82], b->w0, b->w1, b->front }; if (!b->front || b->w1 > b->w0 * 1.15f) looks[l].deep = 1; int more = 0; for (int i = 0; i < 3; i++) { more |= shade_seen[i] & ~looks[l].seen[i]; looks[l].seen[i] |= shade_seen[i]; }
-    if (more) { m = shade_mark(first, range, sent, ids, n, looks[l].seen); k = (m.a ^ m.b >> 9) & 255; }
+    memset(shade_seen, 0, sizeof shade_seen); shade_run(ids, first, n, sent, b); shade_runs++; shade_corners += n; if (n > shade_most.n) shade_most = (ShadeMost){ n, range, R[0x82], b->w0, b->w1, b->front }; if (!b->front || b->w1 > b->w0 * 1.15f) looks[l].deep = 1; int more = 0; for (int i = 0; i < 3; i++) { more |= shade_seen[i] & ~seen_of[i]; seen_of[i] |= shade_seen[i]; }
+    if (more) { m = shade_mark(shape, seen_of); k = (m.a ^ m.b >> 9) & 511; }
     int w = kept[k].turn++ & 3; kept[k].m[w] = m; kept[k].b[w] = *b; return 1;
 }
 
