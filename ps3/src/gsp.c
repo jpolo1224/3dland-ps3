@@ -45,6 +45,7 @@ static void take_screen(int s) {
     }
 }
 static int waiting(void) { int n = busy; if (sh()) for (int q = 0; q < nthreads; q++) n += *(volatile u32 *)head(q) >> 8 & 0xff; return n; }
+static u64 taken_at; static u32 taken, late, times;
 void gsp_vblank(void) {
     if (!have) return;
     lock(); int behind = waiting() > 8; unlock();
@@ -57,7 +58,6 @@ void gsp_vblank(void) {
 // The game shows a picture at every second refresh of its screen. On a clock that never waits, one that comes a little late
 // is only taken at the refresh after, and the next one is late from the start: 34 ms of work became 50. So the refresh comes
 // as soon as a late picture is there, and the clock goes on from it. Never early: two refreshes since the last one have passed.
-static u64 taken_at; static u32 taken, late, times;
 int gsp_late(void) {
     if (!have || !sh()) return 0; u64 t = k_us(); if (taken != g_frames) { taken = g_frames; taken_at = t; return 0; }
     if (t - taken_at < 33333 || t - taken_at > 200000) return 0;
