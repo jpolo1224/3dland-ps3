@@ -32,10 +32,12 @@ static uint32_t key_of(void) {
     if (nkeys < 96) { keys[nkeys].va = va; keys[nkeys].dim = dim; keys[nkeys].fmt = fmt; keys[nkeys++].key = k; } return k;
 }
 typedef struct { float x0, x1, y0, y1, w0, w1; int front; float u0, u1, v0, v1; } Box;
+static int layout_camera(void) { const float *c = pica.cf[0], *d = pica.cf[3]; return c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] == 0 && d[1] == -1 && d[2] == 0 && d[3] == 0; }
 static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
     static uint8_t did[1024]; int once = ids != 0; if (once) for (uint32_t i = 0; i < n; i++) if (ids[i] - first >= sizeof did) { once = 0; break; } if (once) memset(did, 0, sizeof did);
     *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f };
-    for (uint32_t i = 0; i < n; i++) {
+    uint32_t step = n > 192 && !layout_camera() ? 5 : 1;       // a large mesh out in the world: its size does not hang on every corner
+    for (uint32_t i = 0; i < n; i += step) {
         if (once) { if (did[ids[i] - first]) continue; did[ids[i] - first] = 1; }        // a corner of two triangles counts once
         float p[4], uv[2]; if (sent) shade_sent(i, p, uv); else shade_vertex(ids ? ids[i] : first + i, p, uv);
         if (!(p[3] > 1e-6f)) { b->front = 0; return; }
@@ -128,7 +130,7 @@ static int flat(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Place
         }
         if (!whole) { *p = (Place){ 1, 1, 0, 0 }; if (!across) { p->sy = SQUEEZE; p->oy = (b.y0 + b.y1) * .5f * (1 - SQUEEZE); } return 1; }
     }
-    if (b.w0 > 1.5f) { const float *c = pica.cf[0], *d = pica.cf[3]; if (!(c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] == 0 && d[1] == -1 && d[2] == 0 && d[3] == 0)) return 0; }       // an effect, by the world's camera
+    if (b.w0 > 1.5f && !layout_camera()) return 0;       // an effect, by the world's camera
     if (seen != frame) { seen = frame; make_groups(); }
     float cx = (b.x0 + b.x1) * .5f, cy = (b.y0 + b.y1) * .5f, my = cy;
     for (int i = 0; i < ngroups; i++) if (cx >= groups[i].x0 && cx <= groups[i].x1 && cy >= groups[i].y0 && cy <= groups[i].y1) { my = (groups[i].y0 + groups[i].y1) * .5f; break; }
