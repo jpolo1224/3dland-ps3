@@ -79,7 +79,7 @@ static void use_fp(Fp *f, const float (*num)[4]) {
         f->turn = rsx_turn;
     }
     rsx_reg(NV40TCL_FP_ADDRESS, f->offset | NV40TCL_FP_ADDRESS_DMA0);      // always: that is when the RSX reads it again
-    state(NV40TCL_FP_CONTROL, f->regs << 24 | 1 << 10 | 0x40 | (f->kill ? NV40TCL_FP_CONTROL_KIL : 0));
+    state(NV40TCL_FP_CONTROL, ((f->regs + 1) & ~1u) << 24 | 1 << 10 | 0x40 | (f->kill ? NV40TCL_FP_CONTROL_KIL : 0));
 }
 #define VPS 256
 typedef struct { u32 k[20]; VpIn in[16]; } VpKey;
