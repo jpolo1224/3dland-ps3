@@ -3,8 +3,8 @@
 #pragma once
 #include <stdint.h>
 // numbers that change without the program changing: written into its code for each draw
-enum { FPN_KONST = 0 /* 6 */, FPN_BUF = 6, FPN_FOG, FPN_ALPHA /* the reference, in steps of 1/255 */, FPN_DEPTH /* scale, offset */, FPN_AMBIENT, FPN_BORDER /* 3 */,
-       FPN_LIGHT = 14 /* for each of 8: specular 0, specular 1, diffuse, ambient, position, spot direction, distance bias and scale */, FPN_COUNT = 14 + 56 };
+enum { FPN_KONST = 0 /* 6 */, FPN_BUF = 6, FPN_FOG, FPN_ALPHA /* where it rounds up to the reference, where past it, the reference in steps of 1/255 */, FPN_DEPTH /* fog_place */, FPN_AMBIENT,
+       FPN_ONE = 11 /* the scene's ambient light and the first light's */, FPN_LIGHT = 12 /* for each of 8: specular 0, specular 1, diffuse, ambient, position, spot direction, distance bias and scale, position at length 1 */, FPN_EACH = 8, FPN_COUNT = 12 + 64 };
 typedef struct {
     uint32_t src[6], op[6], comb[6], scale[6];
     uint32_t buffer;        // 0x0E0: fog, what goes into the buffer, which way fog runs
@@ -20,7 +20,8 @@ typedef struct { uint32_t w[FP_WORDS]; int n, regs, kill; FpPatch patch[1024]; i
 void fp_key(FpKey *k, const uint32_t *reg);
 int fp_build(FpCode *o, const FpKey *k);
 void fp_numbers(float n[FPN_COUNT][4], const uint32_t *reg);
-// The tables, 256 x 32 texels of two 16-bit numbers (alpha red, green blue): the value, then the step to the next + 0.5; rows 0-23 light, 24 fog
+// The tables, FP_TABLE_WIDTH x 32 texels of four 16-bit floats: from entry 0, from entry -128, both again the other way round; rows 0-23 light, 24 fog
+#define FP_TABLE_WIDTH 264
 void fp_tables(uint32_t *texels, const uint32_t light[24][256], const uint32_t fog[128]);
 void fp_table(uint32_t *row, const uint32_t *light); void fp_fog(uint32_t *row, const uint32_t *fog);    // one row
 void fp_show(FpCode *o);        // texture 0 through numbers 0-2 (rows), 3 and 4 times alpha added

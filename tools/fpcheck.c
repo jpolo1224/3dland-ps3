@@ -11,7 +11,7 @@ extern float pica_f24(uint32_t);
 void pica_draw(int i) {} void pica_draw_imm(void) {} const uint32_t *pica_jump(uint32_t a, uint32_t b) { return 0; }
 static uint32_t rs; static uint32_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
 static float uf(void) { return (rnd() & 0xffff) / 65535.f; }
-static uint32_t tabs[32 * 256]; static float texel[3][4], in[16][4];
+static uint32_t tabs[32 * 2 * FP_TABLE_WIDTH]; static float halff(uint32_t h) { int e = h >> 10 & 31; float m = h & 1023; return (h >> 15 & 1 ? -1 : 1) * (e ? ldexpf(1024 + m, e - 25) : ldexpf(m, -24)); } static float texel[3][4], in[16][4];
 static uint32_t hv(uint32_t v) { return v << 16 | v >> 16; }
 // runs a fragment program from its words alone; 0: the pixel is gone, -1: not a program
 static int run(const FpCode *o, float num[][4], float *out) {
@@ -28,7 +28,7 @@ static int run(const FpCode *o, float num[][4], float *out) {
         case 1: E(a[c]); break; case 2: E(a[c] * b[c]); break; case 3: E(a[c] + b[c]); break; case 4: E(a[c] * b[c] + e[c]); break; case 5: E(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]); break; case 6: E(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]); break;
         case 8: E(fminf(a[c], b[c])); break; case 9: E(fmaxf(a[c], b[c])); break; case 10: E(a[c] < b[c]); break; case 11: E(a[c] >= b[c]); break; case 12: E(a[c] <= b[c]); break; case 13: E(a[c] > b[c]); break; case 14: E(a[c] != b[c]); break; case 15: E(a[c] == b[c]); break;
         case 17: E(floorf(a[c])); break; case 18: if (cc[d[1] >> 21 & 3] != 0) return 0; break; case 0x1A: E(1 / a[0]); break; case 0x1B: E(1 / sqrtf(a[0])); break;
-        case 0x17: { int u = d[0] >> 17 & 15; if (u < 3) { E(texel[u][c]); } else { int x = (int)(a[0] * 256), y = (int)(a[1] * 32); if (x < 0 || x > 255 || y < 0 || y > 31) { printf("table read outside: %g %g\n", a[0], a[1]); return -1; } uint32_t q = tabs[y * 256 + x]; r[3] = (q >> 24) / 255.f; r[0] = (q >> 16 & 255) / 255.f; r[1] = (q >> 8 & 255) / 255.f; r[2] = (q & 255) / 255.f; } break; }
+        case 0x17: { int u = d[0] >> 17 & 15; if (u < 3) { E(texel[u][c]); } else { float x = a[0] * FP_TABLE_WIDTH - .5f, y = a[1] * 32 - .5f; if (!(fabsf(y - roundf(y)) < 1e-4f) || y < 0 || y > 24.1f || x != x) { printf("table read outside: %g %g\n", a[0], a[1]); return -1; } x = x < 0 ? 0 : x > FP_TABLE_WIDTH - 1 ? FP_TABLE_WIDTH - 1 : x; int l = x, h = l < FP_TABLE_WIDTH - 1 ? l + 1 : l; float part = x - l; const uint32_t *q = tabs + (int)roundf(y) * 2 * FP_TABLE_WIDTH; for (int c = 0; c < 4; c++) { float u = halff(q[2 * l + c / 2] >> (c & 1 ? 0 : 16) & 0xffff), v = halff(q[2 * h + c / 2] >> (c & 1 ? 0 : 16) & 0xffff); r[c] = u + (v - u) * part; } } break; }
         default: return -1;
         }
         static const float sc[8] = { 1, 2, 4, 8, 1, .5f, .25f, .125f }; for (int c = 0; c < 4; c++) { r[c] *= sc[d[2] >> 28 & 7]; if (d[0] >> 31) r[c] = clampf(r[c]); }
@@ -51,14 +51,16 @@ int main(int argc, char **argv) {
         r[0xFD] = rnd(); r[0xE0] = (rnd() & 0xff00) | (rnd() % 3 ? 0 : 5) | (rnd() & 0x10000); r[0xE1] = rnd(); r[0x104] = rnd() % 3 ? 0 : 1 | (rnd() & 7) << 4 | (rnd() & 255) << 8;
         r[0x4D] = 0xBF0000; r[0x6D] = rnd() & 1; if (!(r[0x6D])) r[0x4D] = 0xB00000 | rnd() % 0x80000;
         if (L) { lit++; r[0x1C3] = (rnd() % 9) << 4 | (rnd() & 0x4C00000C) | (rnd() % 3) << 28 | (rnd() % 4) << 22; r[0x1C3] &= ~0x04000000u; r[0x1C4] = rnd() | rnd() & 0xff00ff00; r[0x1C2] = rnd() % 8; if (rnd() & 1) r[0x1C2] &= 1; r[0x1D9] = 0x76543210; r[0x1D0] = rnd() & 0x2222222; for (int q = 0; q < 7; q++) { r[0x1D1] |= rnd() % 6 << 4 * q; static const uint8_t sc[6] = { 0, 1, 2, 3, 6, 7 }; r[0x1D2] |= sc[rnd() % 6] << 4 * q; } r[0x1C0] = rnd() & 0x7f1fc7f;
-            for (int l = 0; l < 8; l++) { uint32_t *b = r + 0x140 + 16 * l; for (int c = 0; c < 4; c++) b[c] = (rnd() & 0xff) << 20 | (rnd() & 0xff) << 10 | (rnd() & 0xff); b[4] = f16r() | f16r() << 16; b[5] = f16r(); b[6] = rnd() & 0x1fff1fff; b[7] = rnd() & 0x1fff; b[9] = rnd() & 15; b[10] = (rnd() & 1) << 19 | (58 + rnd() % 5) << 12 | (rnd() & 4095); b[11] = (58 + rnd() % 5) << 12 | (rnd() & 4095); }
-            for (int l = 0; l < 24; l++) for (int i = 0; i < 256; i++) light_lut[l][i] = rnd() & 0xffffff; }
-        for (int i = 0; i < 128; i++) { int d = (int)(rnd() % 4095) - 2047; fog_lut[i] = (rnd() & 0x7ff) << 13 | (d & 0x1fff); }   /* a step of a table of 0..1 */
+            for (int l = 0; l < 8; l++) { uint32_t *b = r + 0x140 + 16 * l; for (int c = 0; c < 4; c++) b[c] = (rnd() & 0xff) << 20 | (rnd() & 0xff) << 10 | (rnd() & 0xff); b[4] = f16r() | f16r() << 16; b[5] = f16r(); { float v[3], e = 0; for (int c = 0; c < 3; c++) { v[c] = uf() * 2 - 1; e += v[c] * v[c]; } e = 2040 / sqrtf(e + 1e-9f); int q[3]; for (int c = 0; c < 3; c++) q[c] = (int)(v[c] * e) & 0x1fff; b[6] = q[0] | q[1] << 16; b[7] = q[2]; }   /* a direction of length 1 */ b[9] = rnd() & 15; b[10] = (rnd() & 1) << 19 | (58 + rnd() % 5) << 12 | (rnd() & 4095); b[11] = (58 + rnd() % 5) << 12 | (rnd() & 4095); }
+            for (int l = 0; l < 24; l++) { int v[257]; for (int i = 0; i < 256; i++) v[i] = rnd() & 4095; v[256] = v[0]; for (int i = 0; i < 256; i++) { int d = (int)roundf((v[i + 1] - v[i]) * 2047.f / 4095); light_lut[l][i] = v[i] | (d < 0 ? 0x800 | -d : d) << 12; } } }   /* a step goes to the next entry, as in the game's own */
+        if (L && (r[0x1C3] >> 28 & 3) && (r[0x1C3] >> 22 & 3) < 3) r[0x80] |= 1 << (r[0x1C3] >> 22 & 3);     // a normal from a picture has that picture
+        { int v[129]; for (int i = 0; i < 129; i++) v[i] = rnd() & 0x7ff; for (int i = 0; i < 128; i++) fog_lut[i] = v[i] << 13 | ((v[i + 1] - v[i]) & 0x1fff); }
         fp_tables(tabs, light_lut, fog_lut); static FpCode o; FpKey k; static float num[FPN_COUNT][4]; fp_key(&k, r); if (!fp_build(&o, &k)) { printf("NOT CONVERTED: %s\n", o.why); return 1; } fp_numbers(num, r);
         if (o.n > longest) longest = o.n; if (o.regs > regs) regs = o.regs;
         int fog = (r[0xE0] & 7) == 5; fogged += fog;
         for (int j = 0; j < 40; j++, n++) {
             C4 tex[3] = { { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 } }; for (int u = 0; u < 3; u++) if (r[0x80] >> u & 1) for (int c = 0; c < 4; c++) ((float *)&tex[u])[c] = texel[u][c] = (rnd() & 255) / 255.f;
+            { int u = r[0x1C3] >> 22 & 3; if (L && (r[0x1C3] >> 28 & 3) && u < 3 && (r[0x80] >> u & 1)) { float v[3], e = 0; for (int c = 0; c < 3; c++) { v[c] = uf() * 2 - 1; e += v[c] * v[c]; } e = .4995f / sqrtf(e + 1e-9f); for (int c = 0; c < 3; c++) ((float *)&tex[u])[c] = texel[u][c] = .5f + v[c] * e; } }   /* and so is a normal from a picture */
             for (int c = 0; c < 4; c++) { in[1][c] = uf(); in[6][c] = uf() * 2 - 1; in[7][c] = uf() * 8 - 4; } float w = 1 + uf() * 9, z = -uf() * w; in[5][3] = z; in[7][3] = w;
             C4 prim = { in[1][0], in[1][1], in[1][2], in[1][3] }, lp = { 0 }, ls = { 0 }; if (L) fragment_light(in[6], in[7], tex, &lp, &ls); C4 c = run_tev(prim, tex, &lp, &ls); uint32_t at = r[0x104]; int keep = 1;
             if (at & 1) keep = cmp_func(at >> 4 & 7, (float)(int)(c.a * 255.f + .5f), (float)(at >> 8 & 255));
