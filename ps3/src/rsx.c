@@ -29,8 +29,8 @@ static void next_segment(int first) {
 }
 void rsx_room(void) { if (!kept && segment[now] + SEGMENT / 4 - 4 - rsx_at < ROOM) next_segment(0); }
 static int set_mode(u32 lines) {
-    static const u32 modes[] = { VIDEO_RESOLUTION_1080, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_480, VIDEO_RESOLUTION_576 };
-    for (int i = lines >= 1080 ? 0 : 1; i < 4; i++) {
+    static const u32 modes[] = { VIDEO_RESOLUTION_1080, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_480, VIDEO_RESOLUTION_576, VIDEO_RESOLUTION_1080 };      // 1080 last too: some have nothing else
+    for (int i = lines >= 1080 ? 0 : 1; i < 5; i++) {
         videoResolution r; if (videoGetResolutionAvailability(VIDEO_PRIMARY, modes[i], VIDEO_ASPECT_AUTO, 0) != 1 || videoGetResolution(modes[i], &r)) continue;
         videoConfiguration c; memset(&c, 0, sizeof c); c.resolution = modes[i]; c.format = VIDEO_BUFFER_FORMAT_XRGB; c.aspect = VIDEO_ASPECT_AUTO; c.pitch = gcmGetTiledPitchSize(r.width * 4);     // as rsx_mode's screens are
         if (videoConfigure(VIDEO_PRIMARY, &c, NULL, 0)) continue;
@@ -99,9 +99,10 @@ static void need_back(void) {                    // the console's own menu can k
 }
 static void all_shown(void) { for (int i = 0; i < 2500 && (shown != queued || flipping); i++) sysUsleep(100); }
 int rsx_mode(u32 lines) {
-    u32 w = rsx_w, h = rsx_h, at[3], n = lines >= 1080 ? 2 : 3; void *p[3]; if (w) { rsx_finish(); all_shown(); }
+    u32 w = rsx_w, h = rsx_h, at[3], n; void *p[3]; if (w) { rsx_finish(); all_shown(); }
     if (!set_mode(lines)) return 0;
     if (rsx_w == w && rsx_h == h) return 1;
+    n = rsx_h >= 1080 ? 2 : 3;
     u32 pitch = gcmGetTiledPitchSize(rsx_w * 4);       // 1080 lines need rows a little longer than they are
     for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc_tiled(pitch, rsx_h, 0, &at[i]); if (!p[i]) p[i] = rsx_alloc(pitch * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i == 2) { n = 2; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, pitch * rsx_h); }
     rsx_pitch = pitch;
