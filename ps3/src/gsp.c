@@ -109,14 +109,17 @@ static int run(const u32 *w, u32 *list) {
     default: return -1;
     }
 }
+// debug/console.txt: all of the drawing takes that many tenths more of its own time, to try a slow machine out on a fast one
+static u32 more; static void slow_down(u64 worked, u64 waited) { static u64 owed; if (!more || waited > worked) return; owed += (worked - waited) * more / 10; if (owed > 79800) { sysUsleep(owed * 10 / 798); owed = 0; } }
 static void worker(void *p) {
-    (void)p; gpu_init(); lock();
+    (void)p; gpu_init(); FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console.txt", "r"); if (f) { if (fscanf(f, "%u", &more) != 1 || more > 200) more = 0; fclose(f); k_log("drawing takes %u tenths longer, as asked", more); }
+    lock();
     for (;;) {
         u32 w[8], *list;
-        if (show) { show = again = 0; unlock(); u64 t = k_tb(); gpu_show(screens[0].addr, screens[1].addr); gpu_worked(k_tb() - t); lock(); }
+        if (show) { show = again = 0; unlock(); u64 t = k_tb(), f = rsx_flip_waited; gpu_show(screens[0].addr, screens[1].addr); slow_down(k_tb() - t, rsx_flip_waited - f); gpu_worked(k_tb() - t); lock(); }
         else if (again) { again = 0; unlock(); gpu_redraw(); lock(); }
         if (!sh() || !next(w, &list)) { asked = 0; sysLwCondSignalAll(&idle); while (!asked) { unlock(); int soon = gpu_waits(); lock(); if (!asked) sysLwCondWait(&work, soon ? 1000 : 0); } continue; }
-        busy = 1; unlock(); u64 t = k_tb(); int irq = run(w, list); gpu_worked(k_tb() - t); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
+        busy = 1; unlock(); u64 t = k_tb(), f = rsx_flip_waited; int irq = run(w, list); slow_down(k_tb() - t, rsx_flip_waited - f); gpu_worked(k_tb() - t); if (irq >= 0) interrupt(irq); lock(); busy = 0; sysLwCondSignalAll(&idle);
     }
 }
 void gsp_handle(struct KThread *t, u32 *cmd, KObject *s) {
