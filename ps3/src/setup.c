@@ -35,11 +35,12 @@ static int kind(const char *p) {
     }
     fclose(f); return k;
 }
+// The files of one depth only: a drive may hold whole PS3 games too, so what lies near its top is looked at first
 static int look(const char *dir, int depth, int *left, char *found, int n) {
     DIR *d = opendir(dir); struct dirent *e; int best = NOTHING; if (!d) return best;
     while (best != GOOD && *left > 0 && (e = readdir(d))) {
         char p[512]; if (e->d_name[0] == '.' || (size_t)snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= sizeof p) continue; --*left; int k = NOTHING;
-        if (ends(p, ".cci") || ends(p, ".3ds") || ends(p, ".cxi") || ends(p, ".app")) { k = kind(p); if (k == GOOD) snprintf(found, n, "%s", p); } else if (depth && folder(p)) k = look(p, depth - 1, left, found, n);
+        if (ends(p, ".cci") || ends(p, ".3ds") || ends(p, ".cxi") || ends(p, ".app")) { if (depth) continue; k = kind(p); k_log("setup: %s is %s", p, k == GOOD ? "the game" : k == OTHER ? "another version of it" : k == LOCKED ? "still encrypted" : "something else"); if (k == GOOD) snprintf(found, n, "%s", p); } else if (depth && folder(p)) k = look(p, depth - 1, left, found, n);
         if (k == GOOD || best == NOTHING) best = k;
     }
     closedir(d); return best;
@@ -78,10 +79,13 @@ static void textures(void) {                    // <drive>/3dland/*.zip
 }
 int setup_files(void) {
     while (kind(GAME) != GOOD) {
-        char found[512]; int k = kind(GAME); for (int i = 0; i < 8 && k != GOOD; i++) { char d[32]; snprintf(d, sizeof d, "/dev_usb%03d", i); int left = 600, n = folder(d) ? look(d, 3, &left, found, sizeof found) : NOTHING; if (n != NOTHING) k = n; }
+        char found[512]; int k = kind(GAME), drives = 0;
+        for (int i = 0; i < 8; i++) { char d[32]; snprintf(d, sizeof d, "/dev_usb%03d", i); if (folder(d)) { drives++; k_log("setup: %s is there", d); } }
+        for (int depth = 0; depth < 4 && drives; depth++) for (int i = 0; i < 8 && k != GOOD; i++) { char d[32]; snprintf(d, sizeof d, "/dev_usb%03d", i); int left = 5000, n = folder(d) ? look(d, depth, &left, found, sizeof found) : NOTHING; if (n != NOTHING) k = n; }
         k_log("setup: the game is not on the console yet (%d)", k); if (k == GOOD && copy(found, GAME, "Copying the game to the console. This is only done once.\nLeave the USB drive plugged in.")) continue;
         if (!ask(k == GOOD ? "Try to copy the game again?" : k == OTHER ? "This is another version of Super Mario 3D Land. The game needs the US version, revision 1.\n\nLook again?"
-            : k == LOCKED ? "This copy of the game is still encrypted. It has to be decrypted first.\n\nLook again?" : "The game file was not found.\n\nCopy your own Super Mario 3D Land (US version, a decrypted .3ds or .cci file) to a USB drive and plug it in.\n\nLook again?", 1)) return 0;
+            : k == LOCKED ? "This copy of the game is still encrypted. It has to be decrypted first.\n\nLook again?" : !drives ? "No USB drive was found.\n\nThe PS3 only reads drives formatted as FAT32. Copy your own Super Mario 3D Land (US version, a decrypted .3ds or .cci file) to one and plug it in.\n\nLook again?"
+            : "The USB drive was found, but the game file was not.\n\nCopy your own Super Mario 3D Land (US version, a decrypted .3ds or .cci file) to the drive, outside of any folder.\n\nLook again?", 1)) return 0;
     }
     textures(); return 1;
 }
