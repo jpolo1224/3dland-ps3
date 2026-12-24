@@ -83,23 +83,23 @@ static void use_fp(Fp *f, const float (*num)[4]) {
 }
 #define VPS 256
 typedef struct { u32 k[20]; VpIn in[16]; } VpKey;
-static struct { VpKey k; u32 h; Vp v; } vps[VPS]; static int nvps, last_vp;
-static struct { FpKey k; u32 h; Fp f; } fps[512]; static int nfps, last_fp;
+static struct { VpKey k; Vp v; } vps[VPS]; static u32 vp_marks[VPS]; static int nvps, last_vp;
+static struct { FpKey k; Fp f; } fps[512]; static u32 fp_marks[512]; static int nfps, last_fp;
 static Vp copy_vp; static Fp copy_fp, show_fp, ui_fp; static FpCode building_fp; static VpCode building_vp;
 static Vp *find_vp(const VpIn in[16], u32 want) {
     static u32 version = ~0u, code; if (version != pica.prog_version) { version = pica.prog_version; code = hash(pica.prog, 4096) ^ hash(pica.swz, 128) * 31; }
     VpKey k; memset(&k, 0, sizeof k); k.k[0] = code; k.k[1] = R[0x2BA] & 0xffff; k.k[2] = R[0x2B0] & 0xffff; memcpy(k.k + 3, &R[0x2B1], 16); k.k[7] = R[0x4F] & 7; memcpy(k.k + 8, &R[0x50], 28); k.k[15] = R[0x2BD]; k.k[16] = want; memcpy(k.in, in, sizeof k.in);
     if (nvps && !memcmp(&vps[last_vp].k, &k, sizeof k)) return &vps[last_vp].v;
-    u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nvps; i++) if (vps[i].h == h && !memcmp(&vps[i].k, &k, sizeof k)) { last_vp = i; return &vps[i].v; }
+    u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nvps; i++) if (vp_marks[i] == h && !memcmp(&vps[i].k, &k, sizeof k)) { last_vp = i; return &vps[i].v; }
     if (nvps == VPS) { for (int i = 0; i < nvps; i++) free(vps[i].v.w); nvps = 0; k_log("too many vertex programs: starting over"); memset(vps, 0, sizeof vps); }
-    int i = last_vp = nvps++; vps[i].k = k; vps[i].h = h; vp_build(&building_vp, pica.prog, pica.swz, R, want, in); take_vp(&vps[i].v, &building_vp);
+    int i = last_vp = nvps++; vps[i].k = k; vp_marks[i] = h; vp_build(&building_vp, pica.prog, pica.swz, R, want, in); take_vp(&vps[i].v, &building_vp);
     k_log("vertex program %d: entry %x, %d instructions%s%s", i, k.k[1], building_vp.n, building_vp.why ? ", not possible: " : "", building_vp.why ? building_vp.why : ""); return &vps[i].v;
 }
 static Fp *find_fp(void) {
     FpKey k; fp_key(&k, R); if (!set[S_FOG] && (k.buffer & 7) == 5) k.buffer &= ~7u; if (nfps && !memcmp(&fps[last_fp].k, &k, sizeof k)) return &fps[last_fp].f;
-    u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nfps; i++) if (fps[i].h == h && !memcmp(&fps[i].k, &k, sizeof k)) { last_fp = i; return &fps[i].f; }
+    u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nfps; i++) if (fp_marks[i] == h && !memcmp(&fps[i].k, &k, sizeof k)) { last_fp = i; return &fps[i].f; }
     if (nfps == 512) { for (int i = 0; i < nfps; i++) { free(fps[i].f.w); free(fps[i].f.patch); free(fps[i].f.num); } nfps = 0; k_log("too many pixel programs: starting over"); memset(fps, 0, sizeof fps); }
-    int i = last_fp = nfps++; fps[i].k = k; fps[i].h = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
+    int i = last_fp = nfps++; fps[i].k = k; fp_marks[i] = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
     k_log("pixel program %d: %d words, %d registers, lights %u%s%s", i, building_fp.n, building_fp.regs, k.light ? k.n + 1 : 0, building_fp.why ? ", not possible: " : "", building_fp.why ? building_fp.why : ""); return &fps[i].f;
 }
 
@@ -562,8 +562,8 @@ void gpu_times(void) {        // where the time of the last ten seconds went, fo
     static u64 was[9]; static u32 f0, s0, d0; u64 v[9] = { k_tb(), k_ran, worked, rsx_waited, rsx_flip_waited, spent_match, spent_marks, spent_vertices, sent_bytes }; u32 f = frame - f0, s = shows - s0, d = draws - d0; float ms[9];
     for (int i = 0; i < 9; i++) { ms[i] = f ? (v[i] - was[i]) / 79800.f / f : 0; was[i] = v[i]; } f0 = frame; s0 = shows; d0 = draws; if (!f) return;
     k_log("time: %u pictures of the game, %u shown, at %d lines%s; for each %.1f ms: the game's code %.1f, drawing %.1f (waiting for the RSX %.1f, for the screen %.1f, comparing frames %.1f, looking at textures %.1f, vertices %.1f), %u draws, %u KB of vertices", f, s, lines, smooth_edges ? " with smooth edges" : "", ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], d / f, (u32)(ms[8] * 79800 / 1024));
-    static u64 then[S_PARTS]; static u32 t0; float q[S_PARTS]; for (int i = 0; i < S_PARTS; i++) { q[i] = (part_time[i] - then[i]) / 79800.f / f; then[i] = part_time[i]; }
-    k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11]); t0 = tables_sent;
+    static u64 then[S_PARTS]; static u32 t0, k0, r0; float q[S_PARTS]; extern unsigned shade_runs, shade_kept; for (int i = 0; i < S_PARTS; i++) { q[i] = (part_time[i] - then[i]) / 79800.f / f; then[i] = part_time[i]; }
+    k_log("drawing: commands %.1f, target %.1f, programs %.1f, textures %.1f, tables %.1f (%u sent), numbers %.1f, vertices %.1f, kept %.1f, again %.1f, between %.1f, copies %.1f, show %.1f; flat draws %.1f known, %.1f worked out", q[0], q[1], q[2], q[3], q[4], (tables_sent - t0) / f, q[5], q[6], q[7], q[8], q[9], q[10], q[11], (shade_kept - k0) / f, (shade_runs - r0) / f); t0 = tables_sent; k0 = shade_kept; r0 = shade_runs;
 }
 void gpu_init(void) {
     if (!rsx_open()) { k_log("the RSX did not open"); return; }
