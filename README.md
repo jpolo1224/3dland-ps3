@@ -41,7 +41,7 @@ Pictures are converted for the PS3 while you play and kept for the next time, so
 
 In the list of courses, L1 and R1 change the world, the stick picks a course and Cross goes there. When you choose a file, Left goes to its notebook, to copy or erase it.
 
-The buttons can be changed in the options, along with the resolution (720p or 1080p), 30 or 60 frames a second, 16:9 or 4:3, anti-aliasing, the camera, the colours, where the pieces of the HUD go, vibration and cheats. 3DS mode shows both screens.
+The buttons can be changed in the options, along with the resolution (720p or 1080p, with 720p the best choice on a PS3), 30 or 60 frames a second, 16:9 or 4:3, anti-aliasing, the camera, the colours, where the pieces of the HUD go, vibration and cheats. 3DS mode shows both screens.
 
 ## Two players
 
