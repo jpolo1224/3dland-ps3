@@ -4,6 +4,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+// The library's fmaxf, fminf and floorf hand each number over by way of memory, some 250 cycles a call on a PS3
+static inline float most_of(float a, float b) { return b > a ? b : a; }
+static inline float least_of(float a, float b) { return b < a ? b : a; }
+static inline float down(float x) { if (!(x > -4e6f && x < 4e6f)) return floorf(x); float n = (x + 12582912.f) - 12582912.f; return n > x ? n - 1 : n; }
 #ifdef TEX_CHECK
 extern uint8_t *g_mem;
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; } static uint32_t rd16(uint32_t a) { uint16_t v; memcpy(&v, g_mem + a, 2); return v; } static uint32_t rd8(uint32_t a) { return g_mem[a]; }
@@ -60,11 +64,11 @@ static int run(Vs *s, uint32_t pc, uint32_t end, int depth) {       // 1: the en
                 case 0x04: case 0x19: o[0] = 1; o[1] = mul(a[1], b[1]); o[2] = a[2]; o[3] = b[3]; break;
                 case 0x05: t = exp2f(a[0]); all = 1; break;
                 case 0x06: t = log2f(a[0]); all = 1; break;
-                case 0x07: o[0] = fmaxf(a[0], 0); o[1] = fmaxf(a[1], 0); o[2] = a[2]; o[3] = fminf(fmaxf(a[3], -127.9961f), 127.9961f); s->cx = a[0] >= 0; s->cy = a[1] >= 0; break;
+                case 0x07: o[0] = most_of(a[0], 0); o[1] = most_of(a[1], 0); o[2] = a[2]; o[3] = least_of(most_of(a[3], -127.9961f), 127.9961f); s->cx = a[0] >= 0; s->cy = a[1] >= 0; break;
                 case 0x08: for (int k = 0; k < 4; k++) o[k] = mul(a[k], b[k]); break;
                 case 0x09: case 0x1a: for (int k = 0; k < 4; k++) o[k] = a[k] >= b[k]; break;
                 case 0x0a: case 0x1b: for (int k = 0; k < 4; k++) o[k] = a[k] < b[k]; break;
-                case 0x0b: for (int k = 0; k < 4; k++) o[k] = floorf(a[k]); break;
+                case 0x0b: for (int k = 0; k < 4; k++) o[k] = down(a[k]); break;
                 case 0x0c: for (int k = 0; k < 4; k++) o[k] = a[k] > b[k] ? a[k] : b[k]; break;
                 case 0x0d: for (int k = 0; k < 4; k++) o[k] = a[k] < b[k] ? a[k] : b[k]; break;
                 case 0x0e: t = 1 / a[0]; all = 1; break;
@@ -217,11 +221,11 @@ static int quick(float v[48][4], float pos[4], float uv[2]) {       // 0: the lo
         case 0x04: if (m & 1) o[0] = 1; if (m & 2) { o[1] = A(1) * B(1); odd += o[1] - o[1]; } if (m & 4) o[2] = A(2); if (m & 8) o[3] = B(3); break;
         case 0x05: t = exp2f(A(0)); goto all;
         case 0x06: t = log2f(A(0)); goto all;
-        case 0x07: if (m & 1) o[0] = fmaxf(A(0), 0); if (m & 2) o[1] = fmaxf(A(1), 0); if (m & 4) o[2] = A(2); if (m & 8) o[3] = fminf(fmaxf(A(3), -127.9961f), 127.9961f); break;
+        case 0x07: if (m & 1) o[0] = most_of(A(0), 0); if (m & 2) o[1] = most_of(A(1), 0); if (m & 4) o[2] = A(2); if (m & 8) o[3] = least_of(most_of(A(3), -127.9961f), 127.9961f); break;
         case 0x08: EACH(o[k] = A(k) * B(k); odd += o[k] - o[k]) break;
         case 0x09: EACH(o[k] = A(k) >= B(k)) break;
         case 0x0a: EACH(o[k] = A(k) < B(k)) break;
-        case 0x0b: EACH(o[k] = floorf(A(k))) break;
+        case 0x0b: EACH(o[k] = down(A(k))) break;
         case 0x0c: EACH(float x = A(k); float y = B(k); o[k] = x > y ? x : y) break;
         case 0x0d: EACH(float x = A(k); float y = B(k); o[k] = x < y ? x : y) break;
         case 0x0e: t = 1 / A(0); goto all;

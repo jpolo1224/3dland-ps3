@@ -4,7 +4,7 @@
 enum { INTERP_MOST = 512 };
 typedef struct {
     uint32_t key[6];            // program, vertices, indices, count, texture, target
-    float cf[96][4], change[96][4];
+    float cf[96][4] __attribute__((aligned(16))), change[96][4];
     uint32_t own[3], hash;
     uint8_t depth, writes, stencil, still /* drawn as it is */, has_change, placed, cam_row, cam_here, cam_second; int alike, nth, match, part0, parts;
 } IDraw;

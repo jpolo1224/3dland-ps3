@@ -38,11 +38,12 @@ static void fixed_state(void);
 // ---- registers, sent when they change
 static u32 value[2048]; static u8 known[2048];
 static void state(u32 reg, u32 v) { u32 i = reg >> 2; if (known[i] && value[i] == v) return; known[i] = 1; value[i] = v; rsx_reg(reg, v); }
-static float sent[VPC_COUNT][4]; static u8 sent_known[VPC_COUNT];
+static float sent[VPC_COUNT][4] __attribute__((aligned(16))); static u8 sent_known[VPC_COUNT];
+static inline int same_four(const void *a, const void *b) { const u64 *x = a, *y = b; return !((x[0] ^ y[0]) | (x[1] ^ y[1])); }     // memcmp is a call
 static void constants(u32 first, const float (*v)[4], u32 n) {
     for (u32 i = 0; i < n;) {
-        if (sent_known[first + i] && !memcmp(sent[first + i], v[i], 16)) { i++; continue; }
-        u32 m = 0; while (m < 8 && i + m < n && !(sent_known[first + i + m] && !memcmp(sent[first + i + m], v[i + m], 16))) { memcpy(sent[first + i + m], v[i + m], 16); sent_known[first + i + m] = 1; m++; }
+        if (sent_known[first + i] && same_four(sent[first + i], v[i])) { i++; continue; }
+        u32 m = 0; while (m < 8 && i + m < n && !(sent_known[first + i + m] && same_four(sent[first + i + m], v[i + m]))) { memcpy(sent[first + i + m], v[i + m], 16); sent_known[first + i + m] = 1; m++; }
         rsx_cmd(NV40TCL_VP_UPLOAD_CONST_ID, 1 + m * 4); rsx_word(first + i); memcpy(rsx_at, v[i], m * 16); rsx_at += m * 4; i += m;
     }
 }
@@ -319,7 +320,7 @@ static int part = 2 /* 0 the upper screen, 1 its other eye, 2 after that */, tou
 static void forget(void) { memset(known, 0, sizeof known); memset(sent_known, 0, sizeof sent_known); }
 static void next_frame(void) { rsx_next(); frame++; free_old(); hd_tick(frame); }
 static void play(int middle) {
-    static float cf[96][4]; memset(sent_known, 0, sizeof sent_known);
+    static float cf[96][4] __attribute__((aligned(16))); memset(sent_known, 0, sizeof sent_known);
     for (int i = middle ? 0 : rec.from; i < rec.n; i++) {
         Kept *k = &kept[i]; rsx_room(); const float (*c)[4] = (const float (*)[4])k->cf; if (middle) { interp_middle(i, cf); c = (const float (*)[4])cf; }
         constants(0, c, 96); constants(VPC_K, (const float (*)[4])k->rest, 6); memcpy(rsx_at, rec.buf + k->at, k->n * 4); rsx_at += k->n;

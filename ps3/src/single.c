@@ -7,6 +7,9 @@ void mods_map(void);
 #include "buttons.h"
 #include <math.h>
 #include <string.h>
+// The library's fmaxf and fminf hand each number over by way of memory, some 250 cycles a call on a PS3
+static inline float most_of(float a, float b) { return b > a ? b : a; }
+static inline float least_of(float a, float b) { return b < a ? b : a; }
 #ifdef TEX_CHECK
 extern uint8_t *g_mem;
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
@@ -52,7 +55,7 @@ static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent,
         float p[4], uv[2]; if (sent) shade_sent(i, p, uv); else shade_vertex(ids ? ids[i] : first + i, p, uv);
         if (!(p[3] > 1e-6f)) { b->front = 0; return; }
         float x = p[0] / p[3], y = p[1] / p[3]; if (x < b->x0) b->x0 = x; if (x > b->x1) b->x1 = x; if (y < b->y0) b->y0 = y; if (y > b->y1) b->y1 = y; if (p[3] < b->w0) b->w0 = p[3]; if (p[3] > b->w1) b->w1 = p[3]; if (b->w1 > b->w0 * 1.15f) return;
-        b->u0 = fminf(b->u0, uv[0]); b->u1 = fmaxf(b->u1, uv[0]); b->v0 = fminf(b->v0, uv[1]); b->v1 = fmaxf(b->v1, uv[1]);
+        b->u0 = least_of(b->u0, uv[0]); b->u1 = most_of(b->u1, uv[0]); b->v0 = least_of(b->v0, uv[1]); b->v1 = most_of(b->v1, uv[1]);
     }
 }
 // Most of the flat pieces are the same as a picture ago, and running their program for every corner took longer than all else
@@ -119,7 +122,7 @@ static void make_groups(void) {         // pieces on one line belong together: "
     static short parent[256]; for (int i = 0; i < nnow; i++) parent[i] = i;
 #define ROOT(i) ({ int r_ = i; while (parent[r_] != r_) r_ = parent[r_]; r_; })
     for (int i = 0; i < nnow; i++) for (int j = i + 1; j < nnow; j++) {
-        const Rect *a = &now[i], *b = &now[j]; float lap = fminf(a->x1, b->x1) - fmaxf(a->x0, b->x0), h = fminf(a->x1 - a->x0, b->x1 - b->x0);
+        const Rect *a = &now[i], *b = &now[j]; float lap = least_of(a->x1, b->x1) - most_of(a->x0, b->x0), h = least_of(a->x1 - a->x0, b->x1 - b->x0);
         if (lap < .5f * h || a->y0 > b->y1 + .05f || b->y0 > a->y1 + .05f) continue; int p = ROOT(i), q = ROOT(j); if (p != q) parent[q] = p;
     }
     static short slot[256]; ngroups = 0; for (int i = 0; i < nnow; i++) if (ROOT(i) == i) { slot[i] = ngroups; groups[ngroups++] = now[i]; }
@@ -189,7 +192,7 @@ int touch_draw(const uint32_t *ids, uint32_t first, uint32_t n, int sent, int *r
     float cx = (b.x0 + b.x1) * .5f, cy = (b.y0 + b.y1) * .5f; int g = -1;
     if (cx > .6f) g = b.y1 - b.y0 > 1.2f ? -1 : cy > .4f ? HUD_NAME : cy < -.3f ? HUD_LIVES : HUD_MEDALS; else if (b.x0 >= -.8f && b.x1 <= .6f && b.y0 >= -.5f && b.y1 <= .5f) g = HUD_ITEM;
     if (g < 0) return 0;
-    float *q = box[g]; q[0] = fminf(q[0], b.x0); q[1] = fmaxf(q[1], b.x1); q[2] = fminf(q[2], b.y0); q[3] = fmaxf(q[3], b.y1); return 1;
+    float *q = box[g]; q[0] = least_of(q[0], b.x0); q[1] = most_of(q[1], b.x1); q[2] = least_of(q[2], b.y0); q[3] = most_of(q[3], b.y1); return 1;
 }
 // A question over the guide to the buttons (the first start asks one) has at least three of a menu's pieces
 void touch_end(void) {
