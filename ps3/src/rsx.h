@@ -13,6 +13,7 @@ void rsx_next(void);                                // a new frame: the other ha
 int rsx_fits(uint32_t bytes);                       // without starting the ring over
 void rsx_aside(uint32_t *to); uint32_t *rsx_aside_end(void);    // commands go to memory instead; where they ended
 void *rsx_alloc(uint32_t bytes, uint32_t *offset); void rsx_free(void *p);
+uint32_t rsx_tiled_pitch(uint32_t pitch); void *rsx_alloc_tiled(uint32_t pitch, uint32_t rows, int depth, uint32_t *offset);
 void rsx_reserve(uint32_t bytes); void *rsx_ring(uint32_t bytes, uint32_t *offset);     // reserve first, once for each draw
 static inline void rsx_cmd(uint32_t reg, uint32_t words) { *rsx_at++ = words << 18 | reg; }
 static inline void rsx_word(uint32_t v) { *rsx_at++ = v; }

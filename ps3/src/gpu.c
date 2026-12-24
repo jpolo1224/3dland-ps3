@@ -150,7 +150,9 @@ static int make(Surf *s, u32 addr, u32 w, u32 h, int turned, int depth, int samp
     memset(s, 0, sizeof *s); s->addr = addr; s->w = w; s->h = h; s->turned = turned; s->depth = depth; s->samples = samples; float line = rsx_h / 240.f;
     s->fy = turned ? line : SCALE; s->fx = !turned ? SCALE : h == 400 && single ? rsx_w / 400.f : h == 400 ? rsx_w * .7f / 400 : line; if (turned && h == 400 && !single) s->fy = s->fx;
     s->pw = (turned ? h : w) * s->fx + .5f; s->ph = (turned ? w : h) * s->fy + .5f; s->pitch = (s->pw * 4 * (samples > 1 ? 2 : 1) + 63) & ~63u;
-    s->mem = room(s->pitch * ((s->ph * (samples > 2 ? 2 : 1) + 63) & ~63u), &s->offset); if (!s->mem) k_fatal("no graphics memory for a buffer of %u x %u", s->pw, s->ph); return 1;
+    u32 rows = s->ph * (samples > 2 ? 2 : 1), tp = turned && h == 400 ? rsx_tiled_pitch(s->pitch) : 0;      // the upper screen's are the large ones
+    if (tp && (s->mem = rsx_alloc_tiled(tp, rows, depth, &s->offset))) s->pitch = tp;
+    if (!s->mem) s->mem = room(s->pitch * ((rows + 63) & ~63u), &s->offset); if (!s->mem) k_fatal("no graphics memory for a buffer of %u x %u", s->pw, s->ph); return 1;
 }
 static Surf *surface(u32 addr, u32 w, u32 h, int depth) {
     for (int i = 0; i < nsurfs; i++) if (surfs[i].addr == addr && surfs[i].w == w && surfs[i].h == h && surfs[i].depth == depth) return &surfs[i];

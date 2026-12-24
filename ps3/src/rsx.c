@@ -39,7 +39,21 @@ static int set_mode(u32 lines) {
     return 0;
 }
 void *rsx_alloc(u32 bytes, u32 *offset) { void *p = rsxMemalign(128, (bytes + 127) & ~127u); if (p) { u32 o; rsxAddressToOffset(p, &o); *offset = o; } return p; }
-void rsx_free(void *p) { rsxFree(p); }
+// What is drawn into lies in tiles: the pixels of a small square next to each other in memory. In rows, as it is otherwise, a
+// PS3 draws at about half the speed. There are 15 such regions, and they are only changed while the RSX has nothing to do.
+enum { REGIONS = 15, TILE = 64 << 10 };
+static struct { void *p; } region[REGIONS]; static int no_tiles = -1;
+u32 rsx_tiled_pitch(u32 pitch) { return gcmGetTiledPitchSize(pitch); }
+void *rsx_alloc_tiled(u32 pitch, u32 rows, int depth, u32 *offset) {        // pitch: one of the above; 0: not to be had
+    if (no_tiles < 0) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/no_tiles.txt", "r"); no_tiles = f != 0; if (f) fclose(f); }
+    int i = 0; while (i < REGIONS && region[i].p) i++; if (no_tiles || i == REGIONS || !pitch || gcmGetTiledPitchSize(pitch) != pitch) return 0;
+    u32 bytes = (pitch * ((rows + 63) & ~63u) + TILE - 1) & ~(TILE - 1), o = 0; void *p = rsxMemalign(TILE, bytes); if (!p) return 0;
+    rsxAddressToOffset(p, &o); if (o & (TILE - 1)) { rsxFree(p); return 0; }
+    rsx_finish(); s32 r = gcmSetTileInfo(i, GCM_LOCATION_RSX, o, bytes, pitch, GCM_COMPMODE_DISABLED, 0, depth ? 2 : 0); if (!r) r = gcmBindTile(i);
+    if (r) { k_log("no tiles for %u x %u rows: %08x", pitch, rows, r); rsxFree(p); return 0; }
+    region[i].p = p; *offset = o; return p;
+}
+void rsx_free(void *p) { if (p) for (int i = 0; i < REGIONS; i++) if (region[i].p == p) { rsx_finish(); gcmUnbindTile(i); region[i].p = 0; } rsxFree(p); }
 int rsx_open(void) {                             // once: the screen that copies the game over opens it before the game does
     static int open; if (open) return 1;
     void *host = memalign(1 << 20, HOST); if (!host) return 0;
@@ -88,11 +102,11 @@ int rsx_mode(u32 lines) {
     u32 w = rsx_w, h = rsx_h, at[3], n = lines >= 1080 ? 2 : 3; void *p[3]; if (w) { rsx_finish(); all_shown(); }
     if (!set_mode(lines)) return 0;
     if (rsx_w == w && rsx_h == h) return 1;
-    for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc(rsx_w * 4 * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i == 2) { n = 2; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, rsx_w * 4 * rsx_h); }
+    for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc_tiled(rsx_w * 4, rsx_h, 0, &at[i]); if (!p[i]) p[i] = rsx_alloc(rsx_w * 4 * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i == 2) { n = 2; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, rsx_w * 4 * rsx_h); }
     finished = 0;                  // the handlers do nothing meanwhile
     for (u32 i = 0; i < 3; i++) { if (i < n) gcmSetDisplayBuffer(i, at[i], rsx_w * 4, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = i < n ? p[i] : 0; colour[i] = i < n ? at[i] : 0; busy[i] = !i; }
     gcmSetFlipMode(GCM_FLIP_VSYNC); nscreens = n; on_screen = flip_to = back = 0; have_back = stuck = flipping = 0; { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(SHOWN); *l = shown = queued; finished = l; }
-    gcmResetFlipStatus(); if (!handlers) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console_flips.txt", "r"); if (f) { late_flips = 1; fclose(f); k_log("flips are told of late, as asked"); } gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } k_log("the screen is %u x %u, %u buffers", rsx_w, rsx_h, n); return 1;
+    gcmResetFlipStatus(); if (!handlers) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console_flips.txt", "r"); if (f) { late_flips = 1; fclose(f); k_log("flips are told of late, as asked"); } gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } { int t = 0; for (int i = 0; i < REGIONS; i++) t += region[i].p != 0; k_log("the screen is %u x %u, %u buffers, %d in tiles", rsx_w, rsx_h, n, t); } return 1;
 }
 // Written out here, as librsx's own does not write into memory of ours (rsx_aside)
 void rsx_target(u32 c, u32 pitch, u32 d, u32 dpitch, u32 w, u32 h, int samples) {

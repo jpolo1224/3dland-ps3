@@ -57,11 +57,10 @@ static void turn(F *f, int d, S v) {            // v turned by the quaternion in
 }
 // a table's value at entry R_X.x (whole) and the part R_X.z of the way to the next, into d.x
 static void table(F *f, int d, int mask, int row, float scale) {
-    mad(f, R_X, X | Y, pick(r_(R_X), 0, 0, 0, 0), k4(1 / 256.f, 0, 0, 0), k4(.5f / 256, (row + .5f) / 32, 0, 0), 0); tex(f, R_Y, 3, r_(R_X));
-    o2(f, MUL, R_Y, ALL, r_(R_Y), k4(255 / 65535.f, 65280 / 65535.f, 255 / 65535.f, 65280 / 65535.f), 0); o2(f, ADD, R_Y, X, one(r_(R_Y), 0), one(r_(R_Y), 3), 0);
-    o2(f, ADD, R_Y, Y, one(r_(R_Y), 1), one(r_(R_Y), 2), 0); o2(f, ADD, R_Y, Y, one(r_(R_Y), 1), k1(-32768 / 65535.f), 0); mad(f, d, mask, one(r_(R_Y), 1), one(r_(R_X), 2), one(r_(R_Y), 0), 0);
-    // both numbers are kept at half their size, so that a step of nearly 1 fits
-    o2(f, MUL, d, mask, r_(d), k1(2 * scale), 0);
+    mad(f, R_X, X | Y | W, pick(r_(R_X), 0, 0, 0, 0), k4(1 / 256.f, 0, 0, 0), k4(.5f / 256, (row + .5f) / 32, 0, 1), 0); tex(f, R_Y, 3, r_(R_X));
+    // Two numbers of 16 bits, each kept at half its size so that a step of nearly 1 fits: the value in w (high) and x, the step + half in y (high) and z
+    float lo = 255 / 65535.f * 2 * scale, hi = 65280 / 65535.f * 2 * scale; o2(f, MUL, R_Y, ALL, r_(R_Y), k4(lo, hi, lo, hi), 0);
+    o2(f, DP4, R_Y, X, r_(R_Y), pick(r_(R_X), 3, 2, 2, 3), 0); mad(f, d, mask, one(r_(R_X), 2), k1(-32768 / 65535.f * 2 * scale), one(r_(R_Y), 0), 0);
 }
 static void light_table(F *f, int d, int mask, int nib, int row, int id, int two) {
     const FpKey *k = f->k; int sel = k->in >> 4 * nib & 7, ab = !(k->abs >> (1 + 4 * nib) & 1); static const float sc[8] = { 1, 2, 4, 8, 0, 0, .25f, .5f };
@@ -169,15 +168,88 @@ static void combine(F *f, int d, int m, uint32_t op, const S *s, int scale) {
     }
     o1(f, MOV, d, m, a, fl);
 }
+// The RSX works on fewer pixels at a time the more registers a program has, whether they are in use at once or not. So what
+// is written above, with a register for each purpose, is gone through again: what nothing reads is left out, a plain copy is
+// made by using the same register for both, and registers are given out anew, the lowest that is free.
+enum { REGS = 32, MOST = 1024 };
+typedef struct { int from, to, same, reg; } Span;
+static int top_of(Span *s, int i) { while (s[i].same != i) i = s[i].same = s[s[i].same].same; return i; }
+static uint8_t parts_read(int op, uint32_t a, int m) {
+    int n = 0, r = 0; switch (op) { case KIL: return 0; case DP3: n = 3; break; case DP4: n = 4; break; case RCP: case RSQ: case LG2: n = 1; break; case TEX: n = 2; break; }
+    for (int c = 0; c < 4; c++) if (n ? c < n : m >> c & 1) r |= 1 << (a >> (9 + 2 * c) & 3); return r;
+}
+static int operands(int op) { switch (op) { case KIL: return 0; case MOV: case TEX: case RCP: case RSQ: case LG2: case FRC: case FLR: return 1; case MAD: return 3; } return 2; }
+static void pack(FpCode *o) {
+    static uint32_t w[MOST][8]; static int at[MOST]; static uint8_t gone[MOST], live[MOST + 1][REGS], after[MOST]; static int in[MOST][3], out[MOST]; static Span sp[MOST + REGS]; int n = 0, ns = 0;
+    for (int i = 0; i < o->n; n++) {
+        if (n == MOST) return;
+        at[n] = i; int k = 0; for (int j = 0; j < 4; j++) { w[n][j] = halves(o->w[i + j]); if (j && (w[n][j] & 3) == 2) k = 1; } if (k) for (int j = 4; j < 8; j++) w[n][j] = o->w[i + j]; gone[n] = k ? 2 : 0; i += k ? 8 : 4;
+    }
+#define OP(i) ((int)(w[i][0] >> 24 & 63))
+#define TO(i) ((int)(w[i][0] >> 1 & 63))
+#define MASK(i) ((int)(w[i][0] >> 9 & 15))
+#define NOWHERE(i) (w[i][0] >> 30 & 1)
+    // backwards: which parts of which registers are still read. The result is register 0
+    memset(live[n], 0, REGS); live[n][0] = ALL; w[n - 1][0] &= ~1u;
+    for (int i = n - 1; i >= 0; i--) {
+        memcpy(live[i], live[i + 1], REGS); int m = MASK(i), d = TO(i), sets = w[i][0] >> 8 & 1;
+        if (OP(i) != KIL && !NOWHERE(i)) {
+            int need = m & live[i + 1][d]; if (!need && !sets) { gone[i] |= 1; continue; }
+            if (!sets) { m = need; w[i][0] = (w[i][0] & ~(15u << 9)) | (uint32_t)m << 9; } live[i][d] &= ~m;
+        }
+        for (int j = 0, q = operands(OP(i)); j < q; j++) if (!(w[i][1 + j] & 3)) live[i][w[i][1 + j] >> 2 & 63] |= parts_read(OP(i), w[i][1 + j], m);
+    }
+    // forwards: a span is from where a register is first written to where nothing in it is needed any more
+    int cur[REGS]; for (int r = 0; r < REGS; r++) { cur[r] = -1; if (live[0][r]) { sp[ns] = (Span){ -1, -1, ns, -1 }; cur[r] = ns++; } }
+    for (int i = 0; i < n; i++) {
+        if (gone[i] & 1) continue;
+        for (int j = 0, q = operands(OP(i)); j < q; j++) { in[i][j] = -1; if (!(w[i][1 + j] & 3)) { int r = w[i][1 + j] >> 2 & 63; if (cur[r] < 0) { sp[ns] = (Span){ -1, i, ns, -1 }; cur[r] = ns++; } in[i][j] = cur[r]; sp[cur[r]].to = i; } }
+        out[i] = -1; if (OP(i) == KIL || NOWHERE(i)) continue;
+        int d = TO(i); if (!live[i][d]) { sp[ns] = (Span){ i, i, ns, -1 }; cur[d] = ns++; } else if (!(live[i + 1][d] & ~MASK(i))) { // all that is needed later is written here
+            sp[ns] = (Span){ i, i, ns, -1 }; cur[d] = ns++; }
+        out[i] = cur[d]; if (sp[cur[d]].to < i) sp[cur[d]].to = i;
+    }
+    if (cur[0] < 0) return; sp[cur[0]].to = n; int result = cur[0];
+    // a copy of something not needed after it: one register for both
+    for (int i = 0; i < n; i++) {
+        if (gone[i] & 1 || OP(i) != MOV || w[i][1] & 3 || w[i][0] >> 31 || w[i][0] >> 8 & 1 || w[i][1] >> 17 & 1 || w[i][1] >> 29 & 1 || w[i][2] >> 28 & 7 || out[i] < 0) continue;
+        int m = MASK(i), ok = 1; for (int c = 0; c < 4; c++) if (m >> c & 1 && (int)(w[i][1] >> (9 + 2 * c) & 3) != c) ok = 0;
+        int a = top_of(sp, in[i][0]), b = top_of(sp, out[i]); if (!ok || (a != b && (sp[a].to != i || sp[b].from != i))) continue;
+        int last = 1; for (int j = i + 1; j < n; j++) if (!(gone[j] & 1)) last = 0;
+        if (last) { int p = i - 1; while (p >= 0 && gone[p] & 1) p--; if (p < 0 || OP(p) == KIL || NOWHERE(p)) continue; }      // the last one has to be one that writes
+        if (a != b) { sp[a].to = sp[b].to; sp[b].same = a; } gone[i] |= 1;
+    }
+    int order[MOST + REGS], no = 0; result = top_of(sp, result); sp[result].reg = 0;
+    for (int i = 0; i < ns; i++) if (sp[i].same == i && i != result) { int j = no++; while (j && sp[order[j - 1]].from > sp[i].from) { order[j] = order[j - 1]; j--; } order[j] = i; }
+    for (int x = 0; x < no; x++) {
+        Span *s = &sp[order[x]]; uint64_t taken = s->to > sp[result].from && s->from < sp[result].to ? 1 : 0; if (s->from == sp[result].from) taken |= 1;
+        for (int y = 0; y < x; y++) { Span *t = &sp[order[y]]; if ((s->to > t->from && s->from < t->to) || s->from == t->from) taken |= 1ull << t->reg; }
+        s->reg = 0; while (taken >> s->reg & 1) s->reg++;
+    }
+    // written out again in place: it only gets shorter
+    int to = 0, p = 0, np = 0, end = 0; o->regs = 2;
+    for (int i = 0; i < n; i++) {
+        int words = gone[i] & 2 ? 8 : 4, num = p < o->patches && o->patch[p].word == at[i] + 4 ? o->patch[p++].id : -1; if (gone[i] & 1) continue;
+        if (out[i] >= 0) { int r = sp[top_of(sp, out[i])].reg; w[i][0] = (w[i][0] & ~(63u << 1)) | (uint32_t)r << 1; if (r >= o->regs) o->regs = r + 1; }
+        for (int j = 0, q = operands(OP(i)); j < 3; j++) { if (w[i][1 + j] & 3) continue; int r = j < q ? sp[top_of(sp, in[i][j])].reg : 0; w[i][1 + j] = (w[i][1 + j] & ~(63u << 2)) | (uint32_t)r << 2; if (r >= o->regs) o->regs = r + 1; }
+        int k = 0; for (int j = 1; j < 4; j++) if ((w[i][j] & 3) == 2) k = 1; if (!k) words = 4;
+        if (num >= 0) { o->patch[np].word = to + 4; o->patch[np++].id = num; }
+        end = to; for (int j = 0; j < 4; j++) o->w[to++] = halves(w[i][j]); for (int j = 4; j < words; j++) o->w[to++] = w[i][j];
+    }
+    o->n = to; o->patches = np; o->w[end] |= halves(1);
+}
 int fp_build(FpCode *o, const FpKey *k) {
     memset(o, 0, sizeof *o); o->regs = 2; F f_ = { o, k, 0 }, *f = &f_;
-    for (int u = 0; u < 3; u++) if (k->tex >> u & 1) {
+    // what the lighting does not need is read after it, and holds no register meanwhile
+    for (int late = 0; late < 2; late++) {
+    if (late && k->light) lighting(f);
+    for (int u = 0; u < 3; u++) if (k->tex >> u & 1 && late == !(k->light && k->c0 >> 28 & 3 && (int)(k->c0 >> 22 & 3) == u)) {
         int second = u == 1 || (u == 2 && k->tex >> 13 & 1); S uv = u == 2 && !second ? in_(I_TC + 1) : in_(I_TC);
         o->vary |= u == 2 && !second ? VPO_UV2 : VPO_UV01; if (second) uv = pick(uv, 2, 3, 2, 3);
         tex(f, R_T0 + u, u, uv);
         // the border's colour where the 3DS has one: the RSX has its own, set with the texture
     }
-    if (k->light) lighting(f);
+    }
     // stages at the end that only hand on what they were given are left out
     int last = 5; while (last > 0 && (k->src[last] & 0xf000f) == 0xf000f && !(k->op[last] & 0x700f) && !(k->comb[last] & 0xf000f) && !(k->scale[last] & 0x30003)) last--;
     int buffered = 0; for (int i = 1; i <= last; i++) for (int q = 0; q < 3; q++) if ((k->src[i] >> 4 * q & 15) == 13 || (k->src[i] >> (16 + 4 * q) & 15) == 13) buffered = i;
@@ -216,7 +288,7 @@ int fp_build(FpCode *o, const FpKey *k) {
         o2(f, ADD, R_X, XYZ, r_(R_PREV), neg(num(FPN_FOG)), 0); mad(f, R_PREV, XYZ, r_(R_X), one(r_(R_FD), 0), num(FPN_FOG), 0);
     }
     if (o->why) return 0;
-    o1(f, MOV, R_PREV, ALL, r_(R_PREV), 0); o->w[f->last] |= halves(1); return !o->why;
+    o1(f, MOV, R_PREV, ALL, r_(R_PREV), 0); o->w[f->last] |= halves(1); if (!o->why) pack(o); return !o->why;
 }
 void fp_key(FpKey *k, const uint32_t *r) {
     static const uint8_t at[6] = { 0xC0, 0xC8, 0xD0, 0xD8, 0xF0, 0xF8 }; memset(k, 0, sizeof *k);

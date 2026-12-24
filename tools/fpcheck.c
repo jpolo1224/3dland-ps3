@@ -15,7 +15,8 @@ static uint32_t tabs[32 * 256]; static float texel[3][4], in[16][4];
 static uint32_t hv(uint32_t v) { return v << 16 | v >> 16; }
 // runs a fragment program from its words alone; 0: the pixel is gone, -1: not a program
 static int run(const FpCode *o, float num[][4], float *out) {
-    static uint32_t w[FP_WORDS]; float t[48][4] = { 0 }, cc[4] = { 0 }; for (int i = 0; i < o->n; i++) w[i] = hv(o->w[i]);
+    static uint32_t w[FP_WORDS]; float t[48][4], cc[4] = { 0 }; for (int i = 0; i < 48 * 4; i++) t[i / 4][i % 4] = 1e6f + i;   /* nothing may count on what was there */
+    for (int i = 0; i < o->n; i++) w[i] = hv(o->w[i]);
     for (int p = 0; p < o->patches; p++) memcpy(&w[o->patch[p].word], num[o->patch[p].id], 16);
     for (int i = 0; i < o->n;) {
         uint32_t *d = w + i; float v[3][4], r[4] = { 0 }; int k = 0, op = d[0] >> 24 & 63, m = d[0] >> 9 & 15, to = d[0] >> 1 & 63;
