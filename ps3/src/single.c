@@ -19,7 +19,7 @@ static uint32_t pa_to_va(uint32_t p) { return p >= 0x20000000u ? p - 0x20000000u
 #define SQUEEZE (15.f / 16.f)           // 5:3 in 16:9
 #define MOST 900
 int single = 1, map_open; Touch touch;
-static unsigned frame, time_frame; static float pos[MOST][4], uv[MOST][2];
+static unsigned frame, time_frame;
 int hud_seen(void) { return time_frame && frame - time_frame < 16; }
 
 // a texture by what is in it: the same for every player (3DNewLand's keys)
@@ -31,15 +31,37 @@ static uint32_t key_of(void) {
     uint32_t k = 2166136261u ^ (w << 20 | h << 8 | fmt); for (uint32_t i = 0; i < n; i += 4) k = (k ^ rd32(va + i)) * 16777619u; if (!k) k = 1;
     if (nkeys < 96) { keys[nkeys].va = va; keys[nkeys].dim = dim; keys[nkeys].fmt = fmt; keys[nkeys++].key = k; } return k;
 }
-typedef struct { float x0, x1, y0, y1, w0, w1; int front; } Box;
-static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
-    *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1 }; if (!n || n > MOST) return 0; if (!sent) shade_begin();
+typedef struct { float x0, x1, y0, y1, w0, w1; int front; float u0, u1, v0, v1; } Box;
+static void shade_run(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
+    static uint8_t did[1024]; int once = ids != 0; if (once) for (uint32_t i = 0; i < n; i++) if (ids[i] - first >= sizeof did) { once = 0; break; } if (once) memset(did, 0, sizeof did);
+    *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f };
     for (uint32_t i = 0; i < n; i++) {
-        float *p = pos[i]; if (sent) shade_sent(i, p, uv[i]); else shade_vertex(ids ? ids[i] : first + i, p, uv[i]);
-        if (!(p[3] > 1e-6f)) { b->front = 0; return 1; }
-        float x = p[0] / p[3], y = p[1] / p[3]; if (x < b->x0) b->x0 = x; if (x > b->x1) b->x1 = x; if (y < b->y0) b->y0 = y; if (y > b->y1) b->y1 = y; if (p[3] < b->w0) b->w0 = p[3]; if (p[3] > b->w1) b->w1 = p[3]; if (b->w1 > b->w0 * 1.15f) return 1;
+        if (once) { if (did[ids[i] - first]) continue; did[ids[i] - first] = 1; }        // a corner of two triangles counts once
+        float p[4], uv[2]; if (sent) shade_sent(i, p, uv); else shade_vertex(ids ? ids[i] : first + i, p, uv);
+        if (!(p[3] > 1e-6f)) { b->front = 0; return; }
+        float x = p[0] / p[3], y = p[1] / p[3]; if (x < b->x0) b->x0 = x; if (x > b->x1) b->x1 = x; if (y < b->y0) b->y0 = y; if (y > b->y1) b->y1 = y; if (p[3] < b->w0) b->w0 = p[3]; if (p[3] > b->w1) b->w1 = p[3]; if (b->w1 > b->w0 * 1.15f) return;
+        b->u0 = fminf(b->u0, uv[0]); b->u1 = fmaxf(b->u1, uv[0]); b->v0 = fminf(b->v0, uv[1]); b->v1 = fmaxf(b->v1, uv[1]);
     }
-    return 1;
+}
+// Most of the flat pieces are the same as a picture ago, and running their program for every corner took longer than all else
+// here: what they came to is kept.
+static struct { Mark m[4]; Box b[4]; uint32_t turn; } kept[256]; static struct { uint32_t of, seen[3]; } looks[64]; static unsigned nlooks; unsigned shade_runs, shade_kept;
+static int shade_all(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Box *b) {
+    if (!n || n > MOST) { *b = (Box){ 1e9f, -1e9f, 1e9f, -1e9f, 1e30f, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f }; return 0; } if (!sent) shade_begin();
+    uint32_t range = n, of = ((pica.prog_version * 31 + (R[0x2BA] & 0xffff)) * 31 + R[0x2B0]) * 31 + (sent ? 0 : R[0x202]);     // one program does many things: its switches tell them apart if (ids) { uint32_t hi = 0; for (uint32_t i = 0; i < n; i++) if (ids[i] > hi) hi = ids[i]; range = hi - first + 1; }
+    unsigned l = 0; while (l < 64 && looks[l].of != of) l++; if (l == 64) { l = nlooks++ & 63; looks[l].of = of; memset(looks[l].seen, 0, sizeof looks[l].seen); }
+    if (range > 4096) { shade_run(ids, first, n, sent, b); shade_runs++; return 1; }
+    Mark m = shade_mark(first, range, sent, ids, n, looks[l].seen); int k = (m.a ^ m.b >> 9) & 255;
+    for (int w = 0; w < 4; w++) if (kept[k].m[w].a == m.a && kept[k].m[w].b == m.b) {
+        *b = kept[k].b[w]; shade_kept++;
+#ifdef KEEP_CHECK
+        Box c; shade_run(ids, first, n, sent, &c); extern unsigned kept_wrong; kept_wrong += memcmp(&c, b, sizeof c) != 0;
+#endif
+        return 1;
+    }
+    memset(shade_seen, 0, sizeof shade_seen); shade_run(ids, first, n, sent, b); shade_runs++; int more = 0; for (int i = 0; i < 3; i++) { more |= shade_seen[i] & ~looks[l].seen[i]; looks[l].seen[i] |= shade_seen[i]; }
+    if (more) { m = shade_mark(first, range, sent, ids, n, looks[l].seen); k = (m.a ^ m.b >> 9) & 255; }
+    int w = kept[k].turn++ & 3; kept[k].m[w] = m; kept[k].b[w] = *b; return 1;
 }
 
 // ---- the 3D screen
@@ -83,9 +105,8 @@ static int flat(const uint32_t *ids, uint32_t first, uint32_t n, int sent, Place
     if (tex && n == 24 && dim == 0x80008 && fmt == 10 && key_of() == 0xdc38d7a7) { still = 1; *p = (Place){ 1, SQUEEZE, 0, 0 }; return 1; }     // the black around it
     int across = b.y1 - b.y0 >= 1.96f, down = b.x1 - b.x0 >= 1.96f;
     if (across || down) {               // a panel, a curtain, a fade: as wide as the picture; a picture shown whole keeps its shape
-        uint32_t w = dim >> 16 & 0x7ff, h = dim & 0x7ff; float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f; int whole = 0;
+        uint32_t w = dim >> 16 & 0x7ff, h = dim & 0x7ff; float u0 = b.u0, u1 = b.u1, v0 = b.v0, v1 = b.v1; int whole = 0;
         if (tex && w >= 64 && h >= 64) {
-            for (uint32_t i = 0; i < n; i++) { u0 = fminf(u0, uv[i][0]); u1 = fmaxf(u1, uv[i][0]); v0 = fminf(v0, uv[i][1]); v1 = fmaxf(v1, uv[i][1]); }
             whole = u0 >= -.01f && u1 <= 1.01f && v0 >= -.01f && v1 <= 1.01f && !(fabsf(u1 - u0 - 240.f / w) < .01f && fabsf(v1 - v0 - 400.f / h) < .01f);
         }
         if (!whole) { *p = (Place){ 1, 1, 0, 0 }; if (!across) { p->sy = SQUEEZE; p->oy = (b.y0 + b.y1) * .5f * (1 - SQUEEZE); } return 1; }

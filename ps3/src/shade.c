@@ -13,7 +13,8 @@ static uint32_t pa_to_va(uint32_t p) { return p >= 0x20000000u ? p - 0x20000000u
 #endif
 #define R pica.reg
 typedef struct { float in[16][4], out[16][4], r[16][4]; int ax, ay, al, cx, cy; } Vs;
-static struct { uint32_t va; uint8_t stride, type, n, to; } from[48]; static int nfrom, nattr; static float usual[16][4];
+uint32_t shade_seen[3];
+static struct { uint32_t va; uint8_t stride, type, n, to, at; uint16_t off; } from[48]; static int nfrom, nattr; static float usual[16][4];
 void shade_begin(void) {
     uint32_t lo = R[0x201], hi = R[0x202]; nattr = (hi >> 28) + 1; nfrom = 0;
     for (int a = 0; a < 16; a++) { static const float d[4] = { 0, 0, 0, 1 }; memcpy(usual[a], a < 12 && a < nattr && hi >> (16 + a) & 1 ? pica.fixed[a] : d, 16); }
@@ -22,7 +23,7 @@ void shade_begin(void) {
         for (uint32_t k = 0; k < n && k < 12; k++) {
             uint32_t c = k < 8 ? cl >> 4 * k & 15 : ch >> 4 * (k - 8) & 15; if (c >= 12) { o = ((o + 3) & ~3u) + (c - 11) * 4; continue; }
             uint32_t f = c < 8 ? lo >> 4 * c & 15 : hi >> 4 * (c - 8) & 15, t = f & 3, m = (f >> 2) + 1, z = t < 2 ? 1 : t == 2 ? 2 : 4; o = (o + z - 1) & ~(z - 1);
-            if (c < (uint32_t)nattr && nfrom < 48) { from[nfrom].va = base + o; from[nfrom].stride = ch >> 16 & 255; from[nfrom].type = t; from[nfrom].n = m; from[nfrom++].to = c; }
+            if (c < (uint32_t)nattr && nfrom < 48) { from[nfrom].va = base + o; from[nfrom].at = l; from[nfrom].off = o; from[nfrom].stride = ch >> 16 & 255; from[nfrom].type = t; from[nfrom].n = m; from[nfrom++].to = c; }
             o += m * z;
         }
     }
@@ -30,7 +31,7 @@ void shade_begin(void) {
 static inline float mul(float a, float b) { return a == 0 || b == 0 ? 0 : a * b; }      // 0 times anything is 0
 static void src(const Vs *s, uint32_t i, uint32_t sel, int neg, int rel, float o[4]) {
     static const float one[4] = { 1, 1, 1, 1 }; const float *v;
-    if (i < 16) v = s->in[i]; else if (i < 32) v = s->r[i - 16]; else { int c = (int)i - 32 + (rel == 1 ? s->ax : rel == 2 ? s->ay : rel == 3 ? s->al : 0); v = c >= 0 && c < 96 ? pica.cf[c] : one; }
+    if (i < 16) v = s->in[i]; else if (i < 32) v = s->r[i - 16]; else { int c = (int)i - 32 + (rel == 1 ? s->ax : rel == 2 ? s->ay : rel == 3 ? s->al : 0); if (c >= 0 && c < 96) { v = pica.cf[c]; shade_seen[c >> 5] |= 1u << (c & 31); } else v = one; }
     for (int k = 0; k < 4; k++) { float x = v[sel >> (6 - 2 * k) & 3]; o[k] = neg ? -x : x; }
 }
 static int cond(const Vs *s, uint32_t w) { int x = s->cx == (int)(w >> 25 & 1), y = s->cy == (int)(w >> 24 & 1), op = w >> 22 & 3; return op == 0 ? x || y : op == 1 ? x && y : op == 2 ? x : y; }
@@ -87,6 +88,27 @@ static int run(Vs *s, uint32_t pc, uint32_t end, int depth) {       // 1: the en
         }
     }
     return 0;
+}
+static inline uint32_t turn(uint32_t x, int n) { return x << n | x >> (32 - n); }
+static void add(Mark *m, const uint32_t *w, uint32_t n) { uint32_t a = m->a, b = m->b; while (n--) { a = turn(a, 5) + *w++; b = turn(b ^ a, 11) + a * 5; } m->a = a; m->b = b; }
+Mark shade_mark(uint32_t first, uint32_t n, int sent, const uint32_t *ids, uint32_t count, const uint32_t seen[3]) {
+    static uint32_t version = ~0u; static Mark code; if (version != pica.prog_version) { version = pica.prog_version; code = (Mark){ 1, 2 }; add(&code, pica.prog, 4096); add(&code, pica.swz, 128); }
+    Mark m = code; uint32_t w[4] = { sent ? count | 1u << 31 : count, R[0x2BA] & 0xffff, R[0x2BD], R[0x4F] & 7 }; add(&m, w, 4); add(&m, seen, 3); add(&m, &R[0x2B0], 5); add(&m, &R[0x2BB], 2); add(&m, &R[0x50], 7);
+    for (int r = 0; r < 96; r++) if (seen[r >> 5] >> (r & 31) & 1) add(&m, (const uint32_t *)pica.cf[r], 4);
+    if (sent) { int k = (R[0x242] & 15) + 1; if (k > 12) k = 12; w[0] = k; add(&m, w, 1); for (uint32_t i = 0; i < count; i++) add(&m, (const uint32_t *)pica_imm[i], 4 * k); return m; }
+    add(&m, &R[0x201], 2); add(&m, (const uint32_t *)usual, 4 * (nattr < 16 ? nattr : 16));
+    for (int l = 0; l < 12; l++) {
+        uint32_t ch = R[0x205 + 3 * l], st = ch >> 16 & 255; if (!(ch >> 28)) continue; add(&m, &R[0x204 + 3 * l], 2);
+        uint32_t at = pa_to_va(((R[0x200] & 0x1fffffff) << 3) + R[0x203 + 3 * l]) + first * st, most = 0; for (int i = 0; i < nfrom; i++) if (from[i].at == l) { uint32_t e = from[i].off + from[i].n * 4; if (e > most) most = e; }
+        if (!most) continue; uint32_t end = (at + (n - 1) * st + most + 3) & ~3u; at &= ~3u;
+#ifdef TEX_CHECK
+        for (; at < end; at += 4) { w[0] = rd32(at); add(&m, w, 1); }
+#else
+        add(&m, P(at), (end - at) / 4);
+#endif
+    }
+    if (ids) for (uint32_t i = 0; i < count; i++) { w[0] = ids[i] - first; add(&m, w, 1); }
+    return m;
 }
 static void finish(Vs *s, float pos[4], float uv[2]) {
     run(s, R[0x2BA] & 0xffff, 4096, 0); float m[32] = { 0 }; m[3] = 1; int n = R[0x4F] & 7;
