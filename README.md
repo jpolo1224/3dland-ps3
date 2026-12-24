@@ -1,6 +1,6 @@
 # Super Mario 3D Land for PlayStation 3
 
-Super Mario 3D Land as a PS3 game: one picture in 16:9 on the television, 60 frames a second, HD textures and two players on one console.
+Super Mario 3D Land as a PS3 game: one picture in 16:9 on the television, a 60 FPS mode, HD textures and two players on one console.
 
 This is a native port based on [3DNewLand](https://github.com/gminustwo/3DNewLand), the PC version. You need your own copy of the game. Nothing from it is in this repository.
 
