@@ -11,7 +11,7 @@
 SYS_PROCESS_PARAM(1001, 0x100000)
 extern u32 game_functions[]; extern const u32 game_function_count; extern char game_code_start[];
 u32 g_linear_size = 0x03C00000;
-void gsp_status(void);
+void gsp_status(void); void rsx_tell(void);
 static volatile int quit;
 static void on_system(u64 status, u64 param, void *p) { (void)param; (void)p; if (status == SYSUTIL_EXIT_GAME) quit = 1; }
 u32 host_of(u32 pc) {
@@ -35,7 +35,7 @@ int main(void) {
     while (!quit && !game_ends) {
         next += 16667; u64 now = k_us(); while (next > now) { sysUsleep(next - now > 1000 ? 1000 : next - now); now = k_us(); if (now < next && !menu_open && gsp_late()) next = now; } if (now - next > 100000) next = now;
         input_update(); if (menu_open) gsp_redraw(); else gsp_vblank(); sysUtilCheckCallback();
-        if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n % 10 == 0) gpu_times(); if (n == 60) { n = 0; gpu_status(); } }
+        if (now - told >= 1000000) { told = now; menu_second(); static int n; if (++n % 10 == 0) { gpu_times(); rsx_tell(); } if (n == 60) { n = 0; gpu_status(); } }
     }
     k_log("closed"); if (game_ends == 2) sysProcessExitSpawn2("/dev_hdd0/game/SM3LPS301/USRDIR/EBOOT.BIN", 0, 0, 0, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
     sysProcessExit(0); return 0;

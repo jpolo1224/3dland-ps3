@@ -2,6 +2,7 @@
 #include "g3.h"
 #include "rsx.h"
 #include <malloc.h>
+#include <stdio.h>
 #include <ppu-lv2.h>
 #include <sys/systime.h>
 #include <rsx/rsx.h>
@@ -51,11 +52,17 @@ int rsx_open(void) {                             // once: the screen that copies
 // Which picture the television gets. A finished one waits here for the next refresh, and drawing goes on in another buffer
 // at once: with the chip itself waiting for the refresh, a picture that came a little late cost a whole one more.
 static void *screen[3]; static int nscreens; static volatile u32 busy[3], on_screen, flipping, flip_to, queue[8], shown, flips; static volatile u32 *finished; static u32 queued; static int have_back, stuck, handlers;
-static void on_flip(const u32 head) { (void)head; u32 was = on_screen; on_screen = flip_to; if (was != flip_to) busy[was] = 0; flipping = 0; flips++; }
+static volatile struct { u32 at, kind, a, b; } seen[256]; static volatile u32 nseen;   // for debug/flips.txt
+static void saw(u32 kind, u32 a, u32 b) { u32 i = __sync_fetch_and_add(&nseen, 1) & 255; seen[i].at = (u32)k_us(); seen[i].kind = kind; seen[i].a = a; seen[i].b = b; }
+void rsx_tell(void) {
+    static int on = -1, left = 3; if (on < 0) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/flips.txt", "r"); on = f != 0; if (f) fclose(f); } if (!on || !left) return; left--;
+    u32 n = nseen; for (u32 i = n > 120 ? n - 120 : 0; i < n; i++) k_log("%u %s %u %u", seen[i & 255].at, seen[i & 255].kind == 0 ? "queued: id, buffer" : seen[i & 255].kind == 1 ? "asked: id, buffer" : "flipped: buffer, on screen", seen[i & 255].a, seen[i & 255].b);
+}
+static void on_flip(const u32 head) { (void)head; u32 was = on_screen; on_screen = flip_to; if (was != flip_to) busy[was] = 0; flipping = 0; flips++; u8 real = 99; gcmGetCurrentDisplayBufferId(&real); saw(2, flip_to, real); }
 static void on_refresh(const u32 head) {
     (void)head; if (!finished || flipping || shown == queued || (s32)(*finished - shown) <= 0) return;
     u32 q = queue[(shown + 1) & 7]; if (gcmSetFlipImmediate(q & 7)) return;
-    flip_to = q >> 8; flipping = 1; shown++;
+    flip_to = q >> 8; flipping = 1; shown++; saw(1, q & 7, flip_to);
 }
 static int free_screen(void) { for (int i = 1; i <= nscreens; i++) { int b = (back + i) % nscreens; if (!busy[b]) return b; } return -1; }
 static void need_back(void) {                    // the console's own menu can keep the picture for itself: nothing waits for that twice
@@ -88,7 +95,7 @@ int rsx_flipping(void) { return !have_back && free_screen() < 0; }   // no buffe
 void rsx_show(void) {
     need_back(); s32 id = -1; for (int i = 0; i < 2500; i++) { TOOLKIT(id = (s32)gcmSetPrepareFlip(ctx, back)); if (id >= 0 && id < 8) break; if (stuck) break; sysUsleep(100); }
     if (id < 0 || id > 7) { rsx_submit(); have_back = 0; return; }      // no room among those that wait: this one is not shown
-    busy[back] = 1; queue[(queued + 1) & 7] = back << 8 | id; __asm__ volatile("lwsync" : : : "memory"); queued++;
+    saw(0, id, back); busy[back] = 1; queue[(queued + 1) & 7] = back << 8 | id; __asm__ volatile("lwsync" : : : "memory"); queued++;
     TOOLKIT(rsxSetWriteBackendLabel(ctx, SHOWN, queued); rsxFlushBuffer(ctx)); have_back = 0;
 }
 void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; }
