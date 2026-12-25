@@ -61,13 +61,14 @@ static void scissor(int x, int y, int w, int h) { state(NV40TCL_SCISSOR_HORIZ, w
 
 // ---- programs
 typedef struct { u32 (*w)[4]; u32 n, inputs, outputs, at, turn; int bad; } Vp;
-enum { COPIES = 8 };      // of one program in graphics memory, each with the numbers it has; the last is the ring's
-typedef struct { u32 *w; FpPatch *patch; u32 words, patches, regs, vary, last, next, turn; int kill, bad; struct { Place at; float (*num)[4]; } made[COPIES + 1]; } Fp;
+enum { COPIES = 32 };      // of one program in graphics memory, each with the numbers it has; the last is the ring's
+typedef struct { u32 *w; FpPatch *patch; u32 words, patches, regs, vary, last, next, turn, ids; u8 id[FPN_COUNT]; /* the numbers in it, each once */ int kill, bad; u32 mark[COPIES]; struct { Place at; float (*num)[4]; } made[COPIES + 1]; } Fp;
 static u32 vp_used, vp_turn = 1, vp_turns = 1;
 static void take_vp(Vp *v, const VpCode *c) { v->bad = c->why != 0; v->n = c->n; v->inputs = c->inputs; v->outputs = c->outputs; v->w = malloc(c->n * 16 + 16); memcpy(v->w, c->w, c->n * 16); }
 static void take_fp(Fp *f, const FpCode *c) {
     f->bad = c->why != 0; f->words = c->n; f->patches = c->patches; f->regs = c->regs; f->vary = c->vary; f->kill = c->kill;
-    f->w = malloc(c->n * 4 + 16); memcpy(f->w, c->w, c->n * 4); f->patch = malloc(c->patches * sizeof(FpPatch) + 4); memcpy(f->patch, c->patch, c->patches * sizeof(FpPatch)); memset(f->made, 0, sizeof f->made); f->last = f->next = f->turn = 0;
+    f->w = malloc(c->n * 4 + 16); memcpy(f->w, c->w, c->n * 4); f->patch = malloc(c->patches * sizeof(FpPatch) + 4); memcpy(f->patch, c->patch, c->patches * sizeof(FpPatch)); memset(f->made, 0, sizeof f->made); f->last = f->next = f->turn = f->ids = 0;
+    u8 in[FPN_COUNT] = { 0 }; for (u32 i = 0; i < f->patches; i++) { u32 id = f->patch[i].id; if (!in[id]) { in[id] = 1; f->id[f->ids++] = id; } }
 }
 static void use_vp(Vp *v) {
     if (v->turn != vp_turn) {
@@ -80,18 +81,20 @@ static void use_vp(Vp *v) {
 }
 static int same_numbers(const Fp *f, u32 at, const float (*num)[4]) {
     if (at == COPIES ? !f->turn || f->turn != rsx_turn : !rsx_program_kept(&f->made[at].at)) return 0;
-    for (u32 i = 0; i < f->patches; i++) if (memcmp(f->made[at].num[i], num[f->patch[i].id], 16)) return 0;
+    for (u32 i = 0; i < f->ids; i++) if (!same_four(f->made[at].num[i], num[f->id[i]])) return 0;
     return 1;
 }
 static void use_fp(Fp *f, const float (*num)[4]) {
     if (!same_numbers(f, f->last, num)) {
-        u32 at = 0; while (at < COPIES && !same_numbers(f, at, num)) at++;
+        u32 mark = 2166136261u; for (u32 i = 0; i < f->ids; i++) { const u32 *w = (const u32 *)num[f->id[i]]; for (int c = 0; c < 4; c++) mark = (mark ^ w[c]) * 16777619u; mark ^= mark >> 15; }
+        u32 at = 0; while (at < COPIES && !(f->mark[at] == mark && same_numbers(f, at, num))) at++;
         if (at == COPIES) {
         at = f->next; u32 *to = rsx_program(f->words * 4, &f->made[at].at);
-        if (to) f->next = (at + 1) % COPIES; else { at = COPIES; to = rsx_ring(f->words * 4, &f->made[at].at.offset); f->turn = rsx_turn; }
-        if (!f->made[at].num && !(f->made[at].num = malloc(f->patches * 16 + 16))) k_fatal("no memory for a program's numbers");
+        if (to) { f->mark[at] = mark; f->next = (at + 1) % COPIES; } else { at = COPIES; to = rsx_ring(f->words * 4, &f->made[at].at.offset); f->turn = rsx_turn; }
+        if (!f->made[at].num && !(f->made[at].num = memalign(16, f->ids * 16 + 16))) k_fatal("no memory for a program's numbers");
+        for (u32 i = 0; i < f->ids; i++) memcpy(f->made[at].num[i], num[f->id[i]], 16);
         memcpy(to, f->w, f->words * 4);
-        for (u32 i = 0; i < f->patches; i++) { const float *n = num[f->patch[i].id]; memcpy(f->made[at].num[i], n, 16); for (int c = 0; c < 4; c++) { u32 b = fbits(n[c]); to[f->patch[i].word + c] = b << 16 | b >> 16; } }
+        for (u32 i = 0; i < f->patches; i++) { const float *n = num[f->patch[i].id]; for (int c = 0; c < 4; c++) { u32 b = fbits(n[c]); to[f->patch[i].word + c] = b << 16 | b >> 16; } }
         }
         f->last = at;
     }
@@ -434,7 +437,7 @@ static void draw_it(int kind) {
     u32 bytes = f->words * 4 + 25 * 1024 + count * 2 + 4096; if (kind == 2) bytes += count * 192; else for (int l = 0; l < 12; l++) bytes += n * buffers[l].stride + 256;
     for (int a = 0; a < nattr; a++) if (attr[a].kind == 2) bytes += n * 16 + 128;
     rsx_reserve(bytes); into(S_TEXTURES); bind_textures(key->tex); into(S_TABLES); if (key->light || (key->buffer & 7) == 5) bind_tables(key); else state(NV40TCL_TEX_ENABLE(3), 0);
-    into(S_SEND); static float num[FPN_COUNT][4]; fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(what == TOUCH && single);
+    into(S_SEND); static float num[FPN_COUNT][4] __attribute__((aligned(16))); fp_numbers(num, R); use_fp(f, num); use_vp(v); draw_state(what == TOUCH && single);
     float rest[6][4] = { { 0, 1, .5f, -1 }, { 0, 1, 0, 0 }, { 1, 0, 0, 0 }, { 0, 0, 2, 1 }, { 0, 0, 0, 1 }, { 128, -256, 0, 0 } };
     if (colour->turned) memcpy(rest[1], fix, sizeof fix); else { static const float plain[2][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 } }; memcpy(rest[1], plain, sizeof plain); }
     if (!keep) { constants(0, (const float (*)[4])pica.cf, 96); constants(VPC_K, (const float (*)[4])rest, 6); }
