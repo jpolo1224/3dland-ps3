@@ -351,7 +351,7 @@ static int keeps_up(void) {
     if (pace.off) { if (pace.left && !own && slow < 3 && ran + most * 7 / 4 < 290) { if (++pace.light >= 2 && !pace.rest) pace.left = 0; } else pace.light = 0; if (!pace.left && !own && slow < 3 && work < 15) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
     else if (own) { pace.off = 1; pace.bad = 0; interp_forget(); }
     else if (each < 350 || work < 16) { /* as many as there should be, or it is not the drawing that takes so long */ pace.bad = 0; if (++pace.good == 60) { pace.wait = 600; pace.least = 90; } }
-    else if (++pace.bad == 2) { pace.off = 1; pace.light = 0; pace.rest = pace.least; if (pace.least < 1440) pace.least *= 2; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
+    else if (++pace.bad == 2) { pace.off = 1; pace.light = 0; pace.rest = pace.least; if (pace.least < 360) pace.least *= 2; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
     return !pace.off;
 }
 // The picture that took the most drawing since the log last told: the average hides the few that come too late
