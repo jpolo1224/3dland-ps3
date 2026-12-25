@@ -339,18 +339,19 @@ static void play_plain(void) {                  // before all of them are there:
 // its own 30 pictures a second they are left out, and tried again later: each time that fails, twice as long after.
 // Where the game itself makes more than 30 (its logo, while it loads) there is nothing to put between, and the logo's scene
 // does not wait for the drawing: with more of it than fits, loading never had its turn. So it begins without them.
-static struct { u64 at, work, sum; u32 n, slow, bad, good; int off; u32 left, wait; } pace = { .wait = 600, .off = 1 };
+// The wait is cut short when the scene has become light: one between adds up to three quarters of a picture's drawing.
+static struct { u64 at, work, sum; u32 n, slow, bad, good; int off; u32 left, wait, rest, least, light; u64 game; } pace = { .wait = 600, .least = 90, .off = 1 };
 static u64 worked;            // by the graphics thread, waiting for the RSX counted in
 static int keeps_up(void) {
-    if (!set[S_FPS60]) { memset(&pace, 0, sizeof pace); pace.wait = 600; pace.off = 1; return 0; }
-    u64 t = k_tb(), d = t - pace.at; pace.at = t; if (pace.left) pace.left--;
-    if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited; return !pace.off; }     // it was loading, or paused
+    if (!set[S_FPS60]) { memset(&pace, 0, sizeof pace); pace.wait = 600; pace.least = 90; pace.off = 1; return 0; }
+    u64 t = k_tb(), d = t - pace.at; pace.at = t; if (pace.left) pace.left--; if (pace.rest) pace.rest--;
+    if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.sum = 0; pace.light = 0; pace.game = k_ran; pace.work = worked - rsx_flip_waited; return !pace.off; }     // it was loading, or paused
     pace.sum += d; pace.slow += d > 79800ull * 40; if (++pace.n < 30) return !pace.off;
-    int slow = pace.slow, each = pace.sum / 30 / 7980 /* tenths of a ms */, own = each < 300; u32 work = (worked - rsx_flip_waited - pace.work) / 30 / 79800; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
-    if (pace.off) { if (!pace.left && !own && slow < 3 && work < 15) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
+    int slow = pace.slow, each = pace.sum / 30 / 7980 /* tenths of a ms */, own = each < 300; u32 most = (worked - rsx_flip_waited - pace.work) / 30 / 7980, work = most / 10, ran = (k_ran - pace.game) / 30 / 7980; pace.game = k_ran; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
+    if (pace.off) { if (pace.left && !own && slow < 3 && ran + most * 7 / 4 < 290) { if (++pace.light >= 2 && !pace.rest) pace.left = 0; } else pace.light = 0; if (!pace.left && !own && slow < 3 && work < 15) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
     else if (own) { pace.off = 1; pace.bad = 0; interp_forget(); }
-    else if (each < 350 || work < 16) { /* as many as there should be, or it is not the drawing that takes so long */ pace.bad = 0; if (++pace.good == 60) pace.wait = 600; }
-    else if (++pace.bad == 2) { pace.off = 1; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
+    else if (each < 350 || work < 16) { /* as many as there should be, or it is not the drawing that takes so long */ pace.bad = 0; if (++pace.good == 60) { pace.wait = 600; pace.least = 90; } }
+    else if (++pace.bad == 2) { pace.off = 1; pace.light = 0; pace.rest = pace.least; if (pace.least < 1440) pace.least *= 2; pace.left = pace.wait; if (pace.wait < 9600) pace.wait *= 2; interp_forget(); k_log("30 pictures a second for now: the game's own came every %d.%d ms, drawing took %u of them", each / 10, each % 10, work); }
     return !pace.off;
 }
 // The picture that took the most drawing since the log last told: the average hides the few that come too late
