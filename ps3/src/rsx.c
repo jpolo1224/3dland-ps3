@@ -127,7 +127,10 @@ void rsx_show(void) {
     saw(0, id, back); if (busy[back]) wrong++; __sync_fetch_and_add(&busy[back], 1); queue[(queued + 1) & 7] = back << 8 | id; __asm__ volatile("lwsync" : : : "memory"); queued++;
     TOOLKIT(rsxSetWriteBackendLabel(ctx, SHOWN, queued); rsxFlushBuffer(ctx)); have_back = 0;
 }
-void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; }
+// The chip remembers vertices by where they were and does not notice that others have been put there since: it has to be told
+// whenever the ring starts over. An emulator reads them anew each time; a PS3 draws with the old ones. In the order of Sony's own library.
+static void new_vertices(void) { rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE2, 0); for (int i = 0; i < 3; i++) rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); }
+void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; rsx_room(); new_vertices(); }
 int rsx_fits(u32 bytes) { return used + bytes <= RING; }
-void rsx_reserve(u32 bytes) { if (bytes > RING) k_fatal("a draw of %u bytes", bytes); if (used + bytes > RING) { rsx_finish(); used = 0; rsx_turn++; } }
+void rsx_reserve(u32 bytes) { if (bytes > RING) k_fatal("a draw of %u bytes", bytes); if (used + bytes > RING) { rsx_finish(); used = 0; rsx_turn++; new_vertices(); } }
 void *rsx_ring(u32 bytes, u32 *offset) { void *p = ring[half] + used; *offset = ring_at[half] + used; used += (bytes + 127) & ~127u; return p; }

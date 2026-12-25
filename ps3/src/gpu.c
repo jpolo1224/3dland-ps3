@@ -432,7 +432,7 @@ static void draw_it(int kind) {
         for (int a = 0; a < m; a++) { int s = perm >> 4 * a & 15; if (used >> s & 1) { array(s, 1, at + 16 * a, 192, 4, 2); have |= 1u << s; } }
     } else { u64 t0 = k_tb(); send_vertices(first, n, used); spent_vertices += k_tb() - t0; for (int a = 0; a < nattr; a++) have |= 1u << attr[a].reg; }
     static const float none[4] = { 0, 0, 0, 1 }; for (int s = 0; s < 16; s++) if (!(used >> s & 1)) array(s, 0, 0, 0, 0, 0); else if (!(have >> s & 1)) constant_attribute(s, none);
-    state(0x1738, 0); rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    state(0x1738, 0); for (int i = 0; i < 3; i++) rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
     static const u8 prim[4] = { 5, 6, 7, 5 }; u32 mode = prim[R[0x25E] >> 8 & 3];
     if (kind == 1) {
         u32 at; u16 *to = rsx_ring(count * 2, &at); for (u32 i = 0; i < count; i++) to[i] = (wide ? rd16(iva + 2 * i) : rd8(iva + i)) - first;
@@ -469,7 +469,7 @@ static void flat_state(int x, int y, int w, int h, int tw, int th, int how) {
 }
 static void corners(const float *c, u32 n) {     // four of x, y, u, v to a piece
     u32 at; rsx_reserve(n * 16 + 128); memcpy(rsx_ring(n * 16, &at), c, n * 16); for (int i = 0; i < 16; i++) array(i, i == 0 || i == 8, at + (i ? 8 : 0), 16, 2, 2);
-    state(0x1738, 0); rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); rsx_reg(NV40TCL_BEGIN_END, 8); for (u32 i = 0; i < n; i += 256) rsx_reg(NV40TCL_VB_VERTEX_BATCH, (n - i < 256 ? n - i - 1 : 255) << 24 | i); rsx_reg(NV40TCL_BEGIN_END, 0);
+    state(0x1738, 0); for (int i = 0; i < 3; i++) rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); rsx_reg(NV40TCL_BEGIN_END, 8); for (u32 i = 0; i < n; i += 256) rsx_reg(NV40TCL_VB_VERTEX_BATCH, (n - i < 256 ? n - i - 1 : 255) << 24 | i); rsx_reg(NV40TCL_BEGIN_END, 0);
 }
 static void quad(const Surf *s, float sx, float sy, float sw, float sh, int smooth, float x, float y, float w, float h, int tw, int th, int how, Fp *f, const float (*num)[4]) {   // part of a surface over part of the target
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y, x1 = x + w + .99f, y1 = y + h + .99f; if (x1 > tw) x1 = tw; if (y1 > th) y1 = th; if (x1 <= x0 || y1 <= y0) return;
