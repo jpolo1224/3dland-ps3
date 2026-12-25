@@ -13,10 +13,14 @@ uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn = 1, rsx_pitch /* of the screens */;
 static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[3], ring_at[2], used; static int now = SEGMENTS - 1, half; static u32 half_label[2], *kept;
 static u8 *ring[2];
 #define TOOLKIT(x) do { ctx->current = rsx_at; x; rsx_at = ctx->current; } while (0)
+// What goes to graphics memory is on its way for a while, and the RSX must not be sent to read something that is not there
+// yet. Reading a word back from there takes until all that was written before has arrived.
+static volatile u32 *there;
+static void flush(void) { if (there) { __asm__ volatile("sync"); (void)*there; __asm__ volatile("sync"); } rsxFlushBuffer(ctx); }
 void rsx_aside(u32 *to) { kept = rsx_at; rsx_at = to; }
 u32 *rsx_aside_end(void) { u32 *e = rsx_at; rsx_at = kept; kept = 0; return e; }
-void rsx_submit(void) { if (!kept) TOOLKIT(rsxFlushBuffer(ctx)); }
-static u32 put_label(void) { u32 *a = kept ? rsx_at : 0; if (a) rsx_at = kept; TOOLKIT(rsxSetWriteBackendLabel(ctx, LABEL, ++label); rsxFlushBuffer(ctx)); if (a) { kept = rsx_at; rsx_at = a; } return label; }
+void rsx_submit(void) { if (!kept) TOOLKIT(flush()); }
+static u32 put_label(void) { u32 *a = kept ? rsx_at : 0; if (a) rsx_at = kept; TOOLKIT(rsxSetWriteBackendLabel(ctx, LABEL, ++label); flush()); if (a) { kept = rsx_at; rsx_at = a; } return label; }
 uint64_t rsx_waited, rsx_flip_waited;
 static void wait_label(u32 v) { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(LABEL); if ((s32)(*l - v) >= 0) return; u64 t = k_tb(); while ((s32)(*l - v) < 0) sysUsleep(50); rsx_waited += k_tb() - t; }
 void rsx_finish(void) { wait_label(put_label()); }
@@ -25,7 +29,7 @@ static void next_segment(int first) {
     if (segment_label[next]) wait_label(segment_label[next]);
     if (!first) ctx->current = rsx_at;
     rsxSetJumpCommand(ctx, segment_at[next]);
-    ctx->begin = ctx->current = segment[next]; ctx->end = segment[next] + SEGMENT / 4 - 4; now = next; rsx_at = segment[next]; rsxFlushBuffer(ctx);
+    ctx->begin = ctx->current = segment[next]; ctx->end = segment[next] + SEGMENT / 4 - 4; now = next; rsx_at = segment[next]; flush();
 }
 void rsx_room(void) { if (!kept && segment[now] + SEGMENT / 4 - 4 - rsx_at < ROOM) next_segment(0); }
 static int set_mode(u32 lines) {
@@ -54,6 +58,23 @@ void *rsx_alloc_tiled(u32 pitch, u32 rows, int depth, u32 *offset) {        // p
     region[i].p = p; *offset = o; return p;
 }
 void rsx_free(void *p) { if (p) for (int i = 0; i < REGIONS; i++) if (region[i].p == p) { rsx_finish(); gcmUnbindTile(i); region[i].p = 0; } rsxFree(p); }
+// Colour programs with their numbers in them. Each is written once and stays where it is, as most are the same in every
+// picture. The blocks are filled in turn. The one after the block being filled is given up early, and used again only when
+// that is some pictures ago: draws that were kept for the picture between two others may still name what is in it.
+enum { BLOCKS = 8, BLOCK = 256 << 10, AGO = 5 };
+static u8 *programs; static u32 programs_at, block, block_used, block_turn[BLOCKS] = { 1, 1, 1, 1, 1, 1, 1, 1 }, given_up, pictures;
+u32 rsx_programs;
+int rsx_program_kept(const Place *p) { return p->turn && p->turn == block_turn[p->block]; }
+void *rsx_program(u32 bytes, Place *place) {
+    bytes = (bytes + 127) & ~127u; if (!programs || bytes > BLOCK) return 0;
+    if (block_used + bytes > BLOCK) {
+        if (pictures - given_up < AGO) return 0;
+        block = (block + 1) % BLOCKS; block_used = 0; block_turn[(block + 1) % BLOCKS]++; given_up = pictures;
+        rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);      // the RSX may remember what was here
+    }
+    u32 at = block * BLOCK + block_used; place->offset = programs_at + at; place->block = block; place->turn = block_turn[block];
+    block_used += bytes; rsx_programs++; return programs + at;
+}
 int rsx_open(void) {                             // once: the screen that copies the game over opens it before the game does
     static int open; if (open) return 1;
     void *host = memalign(1 << 20, HOST); if (!host) return 0;
@@ -61,6 +82,7 @@ int rsx_open(void) {                             // once: the screen that copies
     for (int i = 0; i < SEGMENTS; i++) { segment[i] = (u32 *)((u8 *)host + SEGMENT_START + i * SEGMENT); u32 o; rsxAddressToOffset(segment[i], &o); segment_at[i] = o; }
     next_segment(1);
     for (int i = 0; i < 2; i++) if (!(ring[i] = rsx_alloc(RING, &ring_at[i]))) return 0;
+    programs = rsx_alloc(BLOCKS * BLOCK, &programs_at); there = (volatile u32 *)ring[0];
     return open = rsx_mode(720);
 }
 // Which picture the television gets. A finished one waits here for the next refresh, and drawing goes on in another buffer
@@ -125,12 +147,12 @@ void rsx_show(void) {
     need_back(); s32 id = -1; for (int i = 0; i < 2500; i++) { TOOLKIT(id = (s32)gcmSetPrepareFlip(ctx, back)); if (id >= 0 && id < 8) break; if (stuck) break; sysUsleep(100); }
     if (id < 0 || id > 7) { rsx_submit(); have_back = 0; return; }      // no room among those that wait: this one is not shown
     saw(0, id, back); if (busy[back]) wrong++; __sync_fetch_and_add(&busy[back], 1); queue[(queued + 1) & 7] = back << 8 | id; __asm__ volatile("lwsync" : : : "memory"); queued++;
-    TOOLKIT(rsxSetWriteBackendLabel(ctx, SHOWN, queued); rsxFlushBuffer(ctx)); have_back = 0;
+    TOOLKIT(rsxSetWriteBackendLabel(ctx, SHOWN, queued); flush()); have_back = 0;
 }
 // The chip remembers vertices by where they were and does not notice that others have been put there since: it has to be told
 // whenever the ring starts over. An emulator reads them anew each time; a PS3 draws with the old ones. In the order of Sony's own library.
 static void new_vertices(void) { rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE2, 0); for (int i = 0; i < 3; i++) rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0); }
-void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; rsx_room(); new_vertices(); }
+void rsx_next(void) { half_label[half] = put_label(); half ^= 1; if (half_label[half]) wait_label(half_label[half]); used = 0; rsx_turn++; pictures++; rsx_room(); new_vertices(); }
 int rsx_fits(u32 bytes) { return used + bytes <= RING; }
 void rsx_reserve(u32 bytes) { if (bytes > RING) k_fatal("a draw of %u bytes", bytes); if (used + bytes > RING) { rsx_finish(); used = 0; rsx_turn++; new_vertices(); } }
 void *rsx_ring(u32 bytes, u32 *offset) { void *p = ring[half] + used; *offset = ring_at[half] + used; used += (bytes + 127) & ~127u; return p; }

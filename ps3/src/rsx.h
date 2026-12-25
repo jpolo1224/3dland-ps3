@@ -15,6 +15,9 @@ void rsx_aside(uint32_t *to); uint32_t *rsx_aside_end(void);    // commands go t
 void *rsx_alloc(uint32_t bytes, uint32_t *offset); void rsx_free(void *p);
 uint32_t rsx_tiled_pitch(uint32_t pitch); void *rsx_alloc_tiled(uint32_t pitch, uint32_t rows, int depth, uint32_t *offset);
 void rsx_reserve(uint32_t bytes); void *rsx_ring(uint32_t bytes, uint32_t *offset);     // reserve first, once for each draw
+// Room for a program that is kept, for as long as rsx_program_kept says so. 0: none just now, the ring has to do
+typedef struct { uint32_t offset, block, turn; } Place;
+void *rsx_program(uint32_t bytes, Place *place); int rsx_program_kept(const Place *place); extern uint32_t rsx_programs;
 static inline void rsx_cmd(uint32_t reg, uint32_t words) { *rsx_at++ = words << 18 | reg; }
 static inline void rsx_word(uint32_t v) { *rsx_at++ = v; }
 static inline void rsx_reg(uint32_t reg, uint32_t v) { rsx_cmd(reg, 1); rsx_word(v); }

@@ -61,12 +61,13 @@ static void scissor(int x, int y, int w, int h) { state(NV40TCL_SCISSOR_HORIZ, w
 
 // ---- programs
 typedef struct { u32 (*w)[4]; u32 n, inputs, outputs, at, turn; int bad; } Vp;
-typedef struct { u32 *w; FpPatch *patch; u32 words, patches, regs, vary, offset, turn; int kill, bad; float (*num)[4]; } Fp;
+enum { COPIES = 8 };      // of one program in graphics memory, each with the numbers it has; the last is the ring's
+typedef struct { u32 *w; FpPatch *patch; u32 words, patches, regs, vary, last, next, turn; int kill, bad; struct { Place at; float (*num)[4]; } made[COPIES + 1]; } Fp;
 static u32 vp_used, vp_turn = 1, vp_turns = 1;
 static void take_vp(Vp *v, const VpCode *c) { v->bad = c->why != 0; v->n = c->n; v->inputs = c->inputs; v->outputs = c->outputs; v->w = malloc(c->n * 16 + 16); memcpy(v->w, c->w, c->n * 16); }
 static void take_fp(Fp *f, const FpCode *c) {
     f->bad = c->why != 0; f->words = c->n; f->patches = c->patches; f->regs = c->regs; f->vary = c->vary; f->kill = c->kill;
-    f->w = malloc(c->n * 4 + 16); memcpy(f->w, c->w, c->n * 4); f->patch = malloc(c->patches * sizeof(FpPatch) + 4); memcpy(f->patch, c->patch, c->patches * sizeof(FpPatch)); f->num = malloc(c->patches * 16 + 16);
+    f->w = malloc(c->n * 4 + 16); memcpy(f->w, c->w, c->n * 4); f->patch = malloc(c->patches * sizeof(FpPatch) + 4); memcpy(f->patch, c->patch, c->patches * sizeof(FpPatch)); memset(f->made, 0, sizeof f->made); f->last = f->next = f->turn = 0;
 }
 static void use_vp(Vp *v) {
     if (v->turn != vp_turn) {
@@ -77,14 +78,24 @@ static void use_vp(Vp *v) {
     }
     state(NV40TCL_VP_START_FROM_ID, v->at); state(NV40TCL_VP_ATTRIB_EN, v->inputs); state(NV40TCL_VP_RESULT_EN, v->outputs);
 }
+static int same_numbers(const Fp *f, u32 at, const float (*num)[4]) {
+    if (at == COPIES ? !f->turn || f->turn != rsx_turn : !rsx_program_kept(&f->made[at].at)) return 0;
+    for (u32 i = 0; i < f->patches; i++) if (memcmp(f->made[at].num[i], num[f->patch[i].id], 16)) return 0;
+    return 1;
+}
 static void use_fp(Fp *f, const float (*num)[4]) {
-    int same = f->turn == rsx_turn; for (u32 i = 0; same && i < f->patches; i++) same = !memcmp(f->num[i], num[f->patch[i].id], 16);
-    if (!same) {
-        u32 *to = rsx_ring(f->words * 4, &f->offset); memcpy(to, f->w, f->words * 4);
-        for (u32 i = 0; i < f->patches; i++) { const float *n = num[f->patch[i].id]; memcpy(f->num[i], n, 16); for (int c = 0; c < 4; c++) { u32 b = fbits(n[c]); to[f->patch[i].word + c] = b << 16 | b >> 16; } }
-        f->turn = rsx_turn;
+    if (!same_numbers(f, f->last, num)) {
+        u32 at = 0; while (at < COPIES && !same_numbers(f, at, num)) at++;
+        if (at == COPIES) {
+        at = f->next; u32 *to = rsx_program(f->words * 4, &f->made[at].at);
+        if (to) f->next = (at + 1) % COPIES; else { at = COPIES; to = rsx_ring(f->words * 4, &f->made[at].at.offset); f->turn = rsx_turn; }
+        if (!f->made[at].num && !(f->made[at].num = malloc(f->patches * 16 + 16))) k_fatal("no memory for a program's numbers");
+        memcpy(to, f->w, f->words * 4);
+        for (u32 i = 0; i < f->patches; i++) { const float *n = num[f->patch[i].id]; memcpy(f->made[at].num[i], n, 16); for (int c = 0; c < 4; c++) { u32 b = fbits(n[c]); to[f->patch[i].word + c] = b << 16 | b >> 16; } }
+        }
+        f->last = at;
     }
-    rsx_reg(NV40TCL_FP_ADDRESS, f->offset | NV40TCL_FP_ADDRESS_DMA0);      // always: that is when the RSX reads it again
+    rsx_reg(NV40TCL_FP_ADDRESS, f->made[f->last].at.offset | NV40TCL_FP_ADDRESS_DMA0);      // always: that is when the RSX reads it again
     state(NV40TCL_FP_CONTROL, ((f->regs + 1) & ~1u) << 24 | 1 << 10 | 0x40 | (f->kill ? NV40TCL_FP_CONTROL_KIL : 0));
 }
 #define VPS 256
@@ -103,7 +114,7 @@ static Vp *find_vp(const VpIn in[16], u32 want) {
 static Fp *find_fp(void) {
     FpKey k; fp_key(&k, R); if (!set[S_FOG] && (k.buffer & 7) == 5) k.buffer &= ~7u; if (nfps && !memcmp(&fps[last_fp].k, &k, sizeof k)) return &fps[last_fp].f;
     u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nfps; i++) if (fp_marks[i] == h && !memcmp(&fps[i].k, &k, sizeof k)) { last_fp = i; return &fps[i].f; }
-    if (nfps == 512) { for (int i = 0; i < nfps; i++) { free(fps[i].f.w); free(fps[i].f.patch); free(fps[i].f.num); } nfps = 0; k_log("too many pixel programs: starting over"); memset(fps, 0, sizeof fps); }
+    if (nfps == 512) { for (int i = 0; i < nfps; i++) { free(fps[i].f.w); free(fps[i].f.patch); for (int c = 0; c <= COPIES; c++) free(fps[i].f.made[c].num); } nfps = 0; k_log("too many pixel programs: starting over"); memset(fps, 0, sizeof fps); }
     int i = last_fp = nfps++; fps[i].k = k; fp_marks[i] = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
     k_log("pixel program %d: %d words, %d registers, lights %u%s%s", i, building_fp.n, building_fp.regs, k.light ? k.n + 1 : 0, building_fp.why ? ", not possible: " : "", building_fp.why ? building_fp.why : ""); return &fps[i].f;
 }
@@ -593,7 +604,7 @@ static void gpu_soon(void) { if (rsx_flipping()) return; part_from = k_tb(); soo
 void gpu_redraw(void) { if (!ready || soon.on || !last_top) return; part_from = k_tb(); settle(); if (rec.on) { play_plain(); rec.on = 0; interp_forget(); } else next_frame(); soon.top = last_top; soon.bottom = last_bottom; show_soon(); }
 int gpu_waits(void) { if (ready && soon.on) gpu_soon(); return soon.on; }
 void gpu_show(u32 top, u32 bottom) { if (!ready) return; part_from = k_tb(); settle(); static int stuck, held; if (!touching) held = 0; else if (++held > 3) { touching = held = 0; part = 2; } if (part != 1) stuck = 0; else if (++stuck > 1) part = 2; last_top = top; last_bottom = bottom; soon.on = 0; aside(show_now); }
-void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps); hd_status(); }
+void gpu_status(void) { k_log("drawing: %u lists, %u draws, %u left out, %u shown, %u between, %u textures of %u KB, %u decoded, %u vertices the slow way, %d + %d programs, %u written", lists, draws, dropped, shows, between, textures, texture_bytes >> 10, decodes, slow, nvps, nfps, rsx_programs); hd_status(); }
 u32 gpu_shows(void) { return shows; }
 void gpu_worked(u64 t) { worked += t; }
 static void tell_slowest(void);
