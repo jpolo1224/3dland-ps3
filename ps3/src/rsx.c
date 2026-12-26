@@ -8,9 +8,9 @@
 #include <rsx/rsx.h>
 #include <rsx/nv40.h>
 #include <sysutil/video.h>
-enum { LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255, SHOWN = 65 };
+enum { SCREENS = 4, LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255, SHOWN = 65 };
 uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn = 1, rsx_pitch /* of the screens */;
-static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[3], ring_at[2], used; static int now = SEGMENTS - 1, half; static u32 half_label[2], *kept;
+static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[SCREENS], ring_at[2], used; static int now = SEGMENTS - 1, half; static u32 half_label[2], *kept;
 static u8 *ring[2];
 #define TOOLKIT(x) do { ctx->current = rsx_at; x; rsx_at = ctx->current; } while (0)
 // What goes to graphics memory is on its way for a while, and the RSX must not be sent to read something that is not there
@@ -87,7 +87,7 @@ int rsx_open(void) {                             // once: the screen that copies
 }
 // Which picture the television gets. A finished one waits here for the next refresh, and drawing goes on in another buffer
 // at once: with the chip itself waiting for the refresh, a picture that came a little late cost a whole one more.
-static void *screen[3]; static int nscreens; static volatile u32 busy[3], on_screen, flipping, flip_to, queue[8], shown, flips; static volatile u32 *finished; static u32 queued; static int have_back, stuck, handlers;
+static void *screen[SCREENS]; static int nscreens; static volatile u32 busy[SCREENS], on_screen, flipping, flip_to, queue[8], shown, flips; static volatile u32 *finished; static u32 queued; static int have_back, stuck, handlers;
 static volatile struct { u32 at, kind, a, b; } seen[256]; static volatile u32 nseen;   // for debug/flips.txt
 static void saw(u32 kind, u32 a, u32 b) { u32 i = __sync_fetch_and_add(&nseen, 1) & 255; seen[i].at = (u32)k_us(); seen[i].kind = kind; seen[i].a = a; seen[i].b = b; }
 static volatile u32 wrong, refreshes;
@@ -121,15 +121,15 @@ static void need_back(void) {                    // the console's own menu can k
 }
 static void all_shown(void) { for (int i = 0; i < 2500 && (shown != queued || flipping); i++) sysUsleep(100); }
 int rsx_mode(u32 lines) {
-    u32 w = rsx_w, h = rsx_h, at[3], n; void *p[3]; if (w) { rsx_finish(); all_shown(); }
+    u32 w = rsx_w, h = rsx_h, at[SCREENS], n; void *p[SCREENS]; if (w) { rsx_finish(); all_shown(); }
     if (!set_mode(lines)) return 0;
     if (rsx_w == w && rsx_h == h) return 1;
-    n = rsx_h >= 1080 ? 2 : 3;
+    n = rsx_h >= 1080 ? 3 : SCREENS;
     u32 pitch = gcmGetTiledPitchSize(rsx_w * 4);       // 1080 lines need rows a little longer than they are
-    for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc_tiled(pitch, rsx_h, 0, &at[i]); if (!p[i]) p[i] = rsx_alloc(pitch * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i == 2) { n = 2; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, pitch * rsx_h); }
+    for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc_tiled(pitch, rsx_h, 0, &at[i]); if (!p[i]) p[i] = rsx_alloc(pitch * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i >= 2) { n = i; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, pitch * rsx_h); }
     rsx_pitch = pitch;
     finished = 0;                  // the handlers do nothing meanwhile
-    for (u32 i = 0; i < 3; i++) { if (i < n) gcmSetDisplayBuffer(i, at[i], pitch, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = i < n ? p[i] : 0; colour[i] = i < n ? at[i] : 0; busy[i] = !i; }
+    for (u32 i = 0; i < SCREENS; i++) { if (i < n) gcmSetDisplayBuffer(i, at[i], pitch, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = i < n ? p[i] : 0; colour[i] = i < n ? at[i] : 0; busy[i] = !i; }
     gcmSetFlipMode(GCM_FLIP_VSYNC); nscreens = n; on_screen = flip_to = back = 0; have_back = stuck = flipping = 0; { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(SHOWN); *l = shown = queued; finished = l; }
     gcmResetFlipStatus(); if (!handlers) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console_flips.txt", "r"); if (f) { late_flips = 1; fclose(f); k_log("flips are told of late, as asked"); } gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } { int t = 0; for (int i = 0; i < REGIONS; i++) t += region[i].p != 0; k_log("the screen is %u x %u, %u buffers, %d in tiles", rsx_w, rsx_h, n, t); } return 1;
 }
