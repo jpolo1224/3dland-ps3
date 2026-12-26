@@ -90,9 +90,9 @@ int rsx_open(void) {                             // once: the screen that copies
 static void *screen[SCREENS]; static int nscreens; static volatile u32 busy[SCREENS], on_screen, flipping, flip_to, queue[8], shown, flips; static volatile u32 *finished; static u32 queued; static int have_back, stuck, handlers;
 static volatile struct { u32 at, kind, a, b; } seen[256]; static volatile u32 nseen;   // for debug/flips.txt
 static void saw(u32 kind, u32 a, u32 b) { u32 i = __sync_fetch_and_add(&nseen, 1) & 255; seen[i].at = (u32)k_us(); seen[i].kind = kind; seen[i].a = a; seen[i].b = b; }
-static volatile u32 wrong, refreshes;
+static volatile u32 wrong, refreshes, told_late;
 void rsx_tell(void) {
-    static u32 r0, f0; k_log("screen: %u refreshes, %u pictures shown, %u drawn over", refreshes - r0, flips - f0, wrong); r0 = refreshes; f0 = flips;
+    static u32 r0, f0; k_log("screen: %u refreshes, %u pictures shown, %u drawn over, %u flips not told of", refreshes - r0, flips - f0, wrong, told_late); r0 = refreshes; f0 = flips;
     static int on = -1, left = 3; if (on < 0) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/flips.txt", "r"); on = f != 0; if (f) fclose(f); } if (!on || !left) return; left--;
     u32 n = nseen; for (u32 i = n > 120 ? n - 120 : 0; i < n; i++) k_log("%u %s %u %u", seen[i & 255].at, seen[i & 255].kind == 0 ? "queued: id, buffer" : seen[i & 255].kind == 1 ? "asked: id, buffer" : "flipped: buffer, on screen", seen[i & 255].a, seen[i & 255].b);
 }
@@ -109,14 +109,21 @@ static void flip_done(void) {
     if (!flipping) return; u32 was = on_screen; on_screen = flip_to; if (busy[was]) __sync_fetch_and_sub(&busy[was], 1); flipping = 0; flips++; u8 real = 99; gcmGetCurrentDisplayBufferId(&real); saw(2, flip_to, real);
     if (refreshes != asked_at) next_flip();
 }
-static void on_flip(const u32 head) { (void)head; if (late_flips) late_done = 1; else flip_done(); }
-// A flip not told of for half a second never will be (the PS button's menu takes the screen, and the word can get lost there)
-static void on_refresh(const u32 head) { (void)head; refreshes++; if (flipping && refreshes - asked_at > 30) flip_done(); next_flip(); if (late_done) { late_done = 0; flip_done(); } }
+static int lost_flips;         // debug/lost_flips.txt: for ten seconds of every twenty they are not told of
+static void on_flip(const u32 head) { (void)head; if (lost_flips && refreshes / 600 & 1) return; if (late_flips) late_done = 1; else flip_done(); }
+// While the system shows something of its own over the game (a message, the PS button's menu), the word of a flip can get lost.
+// A flip takes one refresh. So when it was asked for two or more ago, the screen itself is asked, and after five it is taken for
+// done: waiting for longer, all buffers were soon in use, and pictures were drawn into the ones on the screen, dark and flickering.
+static void on_refresh(const u32 head) {
+    (void)head; refreshes++; u32 ago = refreshes - asked_at;
+    if (flipping && !late_done && ago >= 2) { u8 id = 99; if (ago >= 5 || (!gcmGetCurrentDisplayBufferId(&id) && id == flip_to)) { told_late++; flip_done(); } }
+    next_flip(); if (late_done) { late_done = 0; flip_done(); }
+}
 static int free_screen(void) { for (int i = 1; i <= nscreens; i++) { int b = (back + i) % nscreens; if (!busy[b]) return b; } return -1; }
 static void need_back(void) {                    // the console's own menu can keep the picture for itself: nothing waits for that twice
     if (have_back) return; int b = free_screen(); u32 f = flips;
     if (b < 0) { u64 t = k_tb(); for (int i = 0; (b = free_screen()) < 0 && i < (stuck ? 170 : 2500); i++) sysUsleep(100); rsx_flip_waited += k_tb() - t; if (flips != f) stuck = 0; }
-    if (b < 0) { stuck = 1; b = (on_screen + 1) % nscreens; }
+    if (b < 0) { stuck = 1; b = (on_screen + 1) % nscreens; if (b == (int)flip_to) b = (b + 1) % nscreens; }
     back = b; have_back = 1;
 }
 static void all_shown(void) { for (int i = 0; i < 2500 && (shown != queued || flipping); i++) sysUsleep(100); }
@@ -131,7 +138,7 @@ int rsx_mode(u32 lines) {
     finished = 0;                  // the handlers do nothing meanwhile
     for (u32 i = 0; i < SCREENS; i++) { if (i < n) gcmSetDisplayBuffer(i, at[i], pitch, rsx_w, rsx_h); if (screen[i]) rsx_free(screen[i]); screen[i] = i < n ? p[i] : 0; colour[i] = i < n ? at[i] : 0; busy[i] = !i; }
     gcmSetFlipMode(GCM_FLIP_VSYNC); nscreens = n; on_screen = flip_to = back = 0; have_back = stuck = flipping = 0; { volatile u32 *l = (volatile u32 *)gcmGetLabelAddress(SHOWN); *l = shown = queued; finished = l; }
-    gcmResetFlipStatus(); if (!handlers) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console_flips.txt", "r"); if (f) { late_flips = 1; fclose(f); k_log("flips are told of late, as asked"); } gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } { int t = 0; for (int i = 0; i < REGIONS; i++) t += region[i].p != 0; k_log("the screen is %u x %u, %u buffers, %d in tiles", rsx_w, rsx_h, n, t); } return 1;
+    gcmResetFlipStatus(); if (!handlers) { FILE *f = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/console_flips.txt", "r"); if (f) { late_flips = 1; fclose(f); k_log("flips are told of late, as asked"); } { FILE *f2 = fopen("/dev_hdd0/game/SM3LPS301/USRDIR/debug/lost_flips.txt", "r"); if (f2) { lost_flips = 1; fclose(f2); k_log("half of the flips are not told of, as asked"); } } gcmSetFlipHandler(on_flip); gcmSetVBlankHandler(on_refresh); handlers = 1; } { int t = 0; for (int i = 0; i < REGIONS; i++) t += region[i].p != 0; k_log("the screen is %u x %u, %u buffers, %d in tiles", rsx_w, rsx_h, n, t); } return 1;
 }
 // Written out here, as librsx's own does not write into memory of ours (rsx_aside)
 void rsx_target(u32 c, u32 pitch, u32 d, u32 dpitch, u32 w, u32 h, int samples) {
