@@ -8,7 +8,7 @@
 #include <rsx/rsx.h>
 #include <rsx/nv40.h>
 #include <sysutil/video.h>
-enum { SCREENS = 4, LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255, SHOWN = 65 };
+enum { SCREENS = 3, LIBRARY = 64 << 10, SEGMENTS = 4, SEGMENT = 512 << 10, SEGMENT_START = 1 << 20, HOST = 3 << 20, ROOM = 8192, RING = 10 << 20, LABEL = 255, SHOWN = 65 };
 uint32_t *rsx_at, rsx_w, rsx_h, rsx_turn = 1, rsx_pitch /* of the screens */;
 static gcmContextData *ctx; static u32 *segment[SEGMENTS], segment_at[SEGMENTS], segment_label[SEGMENTS], label = 1, back, colour[SCREENS], ring_at[2], used; static int now = SEGMENTS - 1, half; static u32 half_label[2], *kept;
 static u8 *ring[2];
@@ -124,7 +124,7 @@ int rsx_mode(u32 lines) {
     u32 w = rsx_w, h = rsx_h, at[SCREENS], n; void *p[SCREENS]; if (w) { rsx_finish(); all_shown(); }
     if (!set_mode(lines)) return 0;
     if (rsx_w == w && rsx_h == h) return 1;
-    n = rsx_h >= 1080 ? 3 : SCREENS;
+    n = SCREENS;          // at 1080 lines too: with two, a console shows only every second refresh
     u32 pitch = gcmGetTiledPitchSize(rsx_w * 4);       // 1080 lines need rows a little longer than they are
     for (u32 i = 0; i < n; i++) { p[i] = rsx_alloc_tiled(pitch, rsx_h, 0, &at[i]); if (!p[i]) p[i] = rsx_alloc(pitch * ((rsx_h + 63) & ~63), &at[i]); if (!p[i] && i >= 2) { n = i; break; } if (!p[i]) { if (i) rsx_free(p[0]); if (w) set_mode(h); rsx_w = w; rsx_h = h; return 0; } memset(p[i], 0, pitch * rsx_h); }
     rsx_pitch = pitch;
