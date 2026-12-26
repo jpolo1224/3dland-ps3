@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "menu.h"
 #include "hd.h"
+#include "index.h"
 #include <malloc.h>
 #include <stdio.h>
 #include <sys/systime.h>
@@ -405,7 +406,7 @@ static void eye_end(void) {
 static void draw_it(int kind) {
     u32 count = kind == 2 ? pica.imm_n : R[0x228]; if (!ready || !count) return;
     if (soon.on) gpu_soon();
-    into(S_TARGET); static u32 ids[900]; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
+    into(S_TARGET); static u32 ids[912] __attribute__((aligned(16))); const u16 *list = 0; int what = OTHER, restart = 0; u32 half = R[0x43] & 0xffffff;
     if ((R[0x11E] & 0x7ff) == 240 && (R[0x11E] >> 12 & 0x3ff) == 399) what = half == 0x464000 ? TOUCH : half == 0x469000 ? touching ? TOUCH : TOP : OTHER;     // the stocked item is drawn on the touch screen as if on the upper one
     if (what == TOP && part == 2) start_top();
     if (part == 1 && what == OTHER) eye.others++;
@@ -418,8 +419,9 @@ static void draw_it(int kind) {
     // the vertices it reads
     u32 first = R[0x22A], n = count, ix = R[0x227], iva = 0; int wide = ix >> 31;
     if (kind == 1) {
-        iva = pa_to_va(((R[0x200] & 0x1fffffff) << 3) + (ix & 0x7fffffff)); u32 lo = ~0u, hi = 0;
-        for (u32 i = 0; i < count; i++) { u32 q = wide ? rd16(iva + 2 * i) : rd8(iva + i); if (i < 900) ids[i] = q; if (q < lo) lo = q; if (q > hi) hi = q; }
+        iva = pa_to_va(((R[0x200] & 0x1fffffff) << 3) + (ix & 0x7fffffff)); u32 lo, hi;
+        list = index_read(iva, count, wide, &lo, &hi); if (!list) { k_log("a draw of %u corners is left out", count); dropped++; return; }
+        if (count <= 900) index_words(ids, list, count);
         first = lo; n = hi - lo + 1;
     }
     float fix[2][4] = { { 0, 1, 0, 0 }, { 1, 0, 0, 0 } };
@@ -450,7 +452,7 @@ static void draw_it(int kind) {
     state(0x1738, 0); for (int i = 0; i < 3; i++) rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
     static const u8 prim[4] = { 5, 6, 7, 5 }; u32 mode = prim[R[0x25E] >> 8 & 3];
     if (kind == 1) {
-        u32 at; u16 *to = rsx_ring(count * 2, &at); for (u32 i = 0; i < count; i++) to[i] = (wide ? rd16(iva + 2 * i) : rd8(iva + i)) - first;
+        u32 at; index_send(rsx_ring(count * 2 + 16, &at), list, count, first);
         rsx_cmd(NV40TCL_VB_INDEX_BATCH_OFFSET, 2); rsx_word(at); rsx_word(1 << 4);
     }
     rsx_reg(NV40TCL_BEGIN_END, mode); u32 reg = kind == 1 ? NV40TCL_VB_INDEX_BATCH_DRAW : NV40TCL_VB_VERTEX_BATCH;
