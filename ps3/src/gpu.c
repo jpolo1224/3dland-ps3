@@ -102,6 +102,7 @@ static void use_fp(Fp *f, const float (*num)[4]) {
     rsx_reg(NV40TCL_FP_ADDRESS, f->made[f->last].at.offset | NV40TCL_FP_ADDRESS_DMA0);      // always: that is when the RSX reads it again
     state(NV40TCL_FP_CONTROL, ((f->regs + 1) & ~1u) << 24 | 1 << 10 | 0x40 | (f->kill ? NV40TCL_FP_CONTROL_KIL : 0));
 }
+static u64 spent_new;     // making what is needed for the first time: textures and programs
 #define VPS 256
 typedef struct { u32 k[20]; VpIn in[16]; } VpKey;
 static struct { VpKey k; Vp v; } vps[VPS]; static u32 vp_marks[VPS]; static int nvps, last_vp;
@@ -112,15 +113,17 @@ static Vp *find_vp(const VpIn in[16], u32 want) {
     if (nvps && !memcmp(&vps[last_vp].k, &k, sizeof k)) return &vps[last_vp].v;
     u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nvps; i++) if (vp_marks[i] == h && !memcmp(&vps[i].k, &k, sizeof k)) { last_vp = i; return &vps[i].v; }
     if (nvps == VPS) { for (int i = 0; i < nvps; i++) free(vps[i].v.w); nvps = 0; k_log("too many vertex programs: starting over"); memset(vps, 0, sizeof vps); }
-    int i = last_vp = nvps++; vps[i].k = k; vp_marks[i] = h; vp_build(&building_vp, pica.prog, pica.swz, R, want, in); take_vp(&vps[i].v, &building_vp);
-    k_log("vertex program %d: entry %x, %d instructions%s%s", i, k.k[1], building_vp.n, building_vp.why ? ", not possible: " : "", building_vp.why ? building_vp.why : ""); return &vps[i].v;
+    u64 began = k_tb(); int i = last_vp = nvps++; vps[i].k = k; vp_marks[i] = h; vp_build(&building_vp, pica.prog, pica.swz, R, want, in); take_vp(&vps[i].v, &building_vp);
+    if (building_vp.why) k_log("vertex program %d: entry %x, not possible: %s", i, k.k[1], building_vp.why);
+    spent_new += k_tb() - began; return &vps[i].v;
 }
 static Fp *find_fp(void) {
     FpKey k; fp_key(&k, R); if (!set[S_FOG] && (k.buffer & 7) == 5) k.buffer &= ~7u; if (nfps && !memcmp(&fps[last_fp].k, &k, sizeof k)) return &fps[last_fp].f;
     u32 h = hash((u32 *)&k, sizeof k / 4); for (int i = 0; i < nfps; i++) if (fp_marks[i] == h && !memcmp(&fps[i].k, &k, sizeof k)) { last_fp = i; return &fps[i].f; }
     if (nfps == 512) { for (int i = 0; i < nfps; i++) { free(fps[i].f.w); free(fps[i].f.patch); for (int c = 0; c <= COPIES; c++) free(fps[i].f.made[c].num); } nfps = 0; k_log("too many pixel programs: starting over"); memset(fps, 0, sizeof fps); }
-    int i = last_fp = nfps++; fps[i].k = k; fp_marks[i] = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
-    k_log("pixel program %d: %d words, %d registers, lights %u%s%s", i, building_fp.n, building_fp.regs, k.light ? k.n + 1 : 0, building_fp.why ? ", not possible: " : "", building_fp.why ? building_fp.why : ""); return &fps[i].f;
+    u64 began = k_tb(); int i = last_fp = nfps++; fps[i].k = k; fp_marks[i] = h; fp_build(&building_fp, &k); take_fp(&fps[i].f, &building_fp);
+    if (building_fp.why) k_log("pixel program %d: lights %u, not possible: %s", i, k.light ? k.n + 1 : 0, building_fp.why);
+    spent_new += k_tb() - began; return &fps[i].f;
 }
 
 // ---- textures
@@ -149,12 +152,12 @@ static Tex *find_tex(u32 va, u32 fmt, u32 w, u32 h, u32 levels) {
     *hint = t - texs; t->drawn = frame; if (t->mem && t->checked == frame + 1) return t;
     u32 src = 0, texels = 0; for (u32 l = 0; l < levels; l++) { src += (w >> l) * (h >> l) * tex_bits[fmt] / 8; texels += (w >> l) * (h >> l); }
     t->checked = frame + 1; u64 t0 = k_tb(); u32 m = mark_of(va, src); spent_marks += k_tb() - t0; if (t->mem && t->mark == m) return t;
-    if (t->mem) { retire(t->mem); textures--; texture_bytes -= t->bytes; }      // the RSX may still read the one before
+    t0 = k_tb(); if (t->mem) { retire(t->mem); textures--; texture_bytes -= t->bytes; }      // the RSX may still read the one before
     t->mark = m; t->bytes = texels * 4; t->mem = room(t->bytes, &t->offset); if (!t->mem) return 0;
     textures++; texture_bytes += t->bytes; decodes++;
     static u32 *buf; static u32 have; if (have < t->bytes) { free(buf); buf = memalign(128, t->bytes); have = buf ? t->bytes : 0; if (!buf) k_fatal("no memory for a texture of %u bytes", t->bytes); }
     u32 *to = buf; for (u32 l = 0; l < levels; l++) { tex_decode(to, va, fmt, w >> l, h >> l); to += (w >> l) * (h >> l); va += (w >> l) * (h >> l) * tex_bits[fmt] / 8; }
-    memcpy(t->mem, buf, t->bytes); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); t->hd = hd_find(t->va, (w * h) * tex_bits[fmt] / 8, w, h, fmt); return t;
+    memcpy(t->mem, buf, t->bytes); rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); t->hd = hd_find(t->va, (w * h) * tex_bits[fmt] / 8, w, h, fmt); spent_new += k_tb() - t0; return t;
 }
 static void set_texture(int u, u32 offset, u32 format, u32 levels, u32 w, u32 h, u32 pitch, u32 wrap, u32 control, u32 filter) {
     state(NV40TCL_TEX_OFFSET(u), offset); state(NV40TCL_TEX_FORMAT(u), levels << 16 | format << 8 | 2 << 4 | 1 << 3 | 1); state(NV40TCL_TEX_WRAP(u), wrap); state(NV40TCL_TEX_ENABLE(u), control);
@@ -355,14 +358,16 @@ static void play_plain(void) {                  // before all of them are there:
 // Where the game itself makes more than 30 (its logo, while it loads) there is nothing to put between, and the logo's scene
 // does not wait for the drawing: with more of it than fits, loading never had its turn. So it begins without them.
 // The wait is cut short when the scene has become light: one between adds up to three quarters of a picture's drawing.
-static struct { u64 at, work, sum; u32 n, slow, bad, good; int off; u32 left, wait, rest, least, light; u64 game; } pace = { .wait = 600, .least = 90, .off = 1 };
+static struct { u64 at, work, sum; u32 n, slow, bad, good; int off; u32 left, wait, rest, least, light; u64 game, fresh; } pace = { .wait = 600, .least = 90, .off = 1 };
 static u64 worked;            // by the graphics thread, waiting for the RSX counted in
 static int keeps_up(void) {
     if (!set[S_FPS60]) { memset(&pace, 0, sizeof pace); pace.wait = 600; pace.least = 90; pace.off = 1; return 0; }
-    u64 t = k_tb(), d = t - pace.at; pace.at = t; if (pace.left) pace.left--; if (pace.rest) pace.rest--;
+    u64 t = k_tb(), d = t - pace.at, once = spent_new - pace.fresh; pace.at = t; pace.fresh = spent_new; if (pace.left) pace.left--; if (pace.rest) pace.rest--;
     if (d > 79800ull * 400) { pace.n = pace.slow = pace.bad = 0; pace.sum = 0; pace.light = 0; pace.game = k_ran; pace.work = worked - rsx_flip_waited; return !pace.off; }     // it was loading, or paused
+    // What was made for the first time is there from now on: it says nothing about how heavy the scene is
+    pace.work += once; if (d > 79800ull * 34) d -= d - 79800ull * 34 < once ? d - 79800ull * 34 : once;
     pace.sum += d; pace.slow += d > 79800ull * 40; if (++pace.n < 30) return !pace.off;
-    int slow = pace.slow, each = pace.sum / 30 / 7980 /* tenths of a ms */, own = each < 300; u32 most = (worked - rsx_flip_waited - pace.work) / 30 / 7980, work = most / 10, ran = (k_ran - pace.game) / 30 / 7980, both = ran + most * 7 / 4; pace.game = k_ran; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
+    int slow = pace.slow, each = pace.sum / 30 / 7980 /* tenths of a ms */, own = each < 300; u32 most = worked - rsx_flip_waited > pace.work ? (worked - rsx_flip_waited - pace.work) / 30 / 7980 : 0, work = most / 10, ran = (k_ran - pace.game) / 30 / 7980, both = ran + most * 7 / 4; pace.game = k_ran; pace.n = pace.slow = 0; pace.sum = 0; pace.work = worked - rsx_flip_waited;
     if (pace.off) { if (pace.left && !own && slow < 3 && both < 290) { if (++pace.light >= 2 && !pace.rest) pace.left = 0; } else pace.light = 0; if (!pace.left && !own && slow < 3 && work < 15 && both < 340) { pace.off = 0; pace.bad = pace.good = 0; interp_forget(); k_log("60 pictures a second: drawing took %u ms each", work); } }
     else if (own) { pace.off = 1; pace.bad = 0; interp_forget(); }
     else if (each < 350 || work < 16) { /* as many as there should be, or it is not the drawing that takes so long */ pace.bad = 0; if (++pace.good == 60) { pace.wait = 600; pace.least = 90; } }
